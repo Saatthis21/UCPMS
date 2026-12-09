@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Models\PtjDepartment;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -232,9 +233,22 @@ public function test_admin_can_update_user_role(): void
         'ptj_id' => null,
     ])->refresh();
 
+    $department = PtjDepartment::create([
+        'department_name' => 'Test Finance Department',
+        'department_code' => 'TFIN',
+        'is_active' => true,
+    ]);
+
     $this->actingAs($admin)
         ->put(route('admin.users.update', $target), [
             'role' => 'finance_officer',
+        ])
+        ->assertSessionHasErrors('ptj_id');
+
+    $this->actingAs($admin)
+        ->put(route('admin.users.update', $target), [
+            'role' => 'finance_officer',
+            'ptj_id' => $department->getKey(),
         ])
         ->assertSessionHasNoErrors()
         ->assertRedirect(route('admin.users.index'));
@@ -242,11 +256,43 @@ public function test_admin_can_update_user_role(): void
     $target->refresh();
 
     $this->assertSame('finance_officer', $target->role);
-    $this->assertNull($target->ptj_id);
+    $this->assertEquals($department->getKey(), $target->ptj_id);
 
     $this->assertDatabaseHas('audit_logs', [
         'user_id' => $admin->getKey(),
         'action' => 'User Assignment Updated',
+    ]);
+}
+
+public function test_finance_officer_creation_requires_active_ptj(): void
+{
+    $admin = $this->createAdmin();
+    $department = PtjDepartment::create([
+        'department_name' => 'Test Finance Department',
+        'department_code' => 'TFIN',
+        'is_active' => true,
+    ]);
+    $payload = [
+        'user_name' => 'Test Finance Officer',
+        'staff_id' => 'TESTFIN001',
+        'email' => 'testfin001@example.com',
+        'role' => 'finance_officer',
+        'password' => 'Password123!',
+        'password_confirmation' => 'Password123!',
+    ];
+    $this->actingAs($admin)->post(route('admin.users.store'), $payload)
+        ->assertSessionHasErrors('ptj_id');
+    $department->update(['is_active' => false]);
+    $payload['ptj_id'] = $department->getKey();
+    $this->post(route('admin.users.store'), $payload)->assertSessionHasErrors('ptj_id');
+    $department->update(['is_active' => true]);
+    $this->post(route('admin.users.store'), $payload)
+        ->assertSessionHasNoErrors()
+        ->assertRedirect(route('admin.users.index'));
+    $this->assertDatabaseHas('users', [
+        'staff_id' => 'TESTFIN001',
+        'role' => 'finance_officer',
+        'ptj_id' => $department->getKey(),
     ]);
 }
 

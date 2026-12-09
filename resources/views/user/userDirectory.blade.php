@@ -943,7 +943,7 @@
                                     @if (
                                         in_array(
                                             $directoryUser->role,
-                                            ['ptj', 'kj', 'verifier'],
+                                            ['ptj', 'kj', 'verifier', 'finance_officer'],
                                             true
                                         )
                                     )
@@ -1277,7 +1277,7 @@
                             id="departmentNote"
                             class="modal-note"
                         >
-                            PTJ Department is required for PTJ, KJ and Verifier users.
+                            PTJ Department is required for PTJ, KJ, Verifier and Finance Officer users.
                         </div>
 
                     </div>
@@ -1357,7 +1357,8 @@ document.addEventListener('DOMContentLoaded', function () {
         const requiresPtj = [
             'ptj',
             'kj',
-            'verifier'
+            'verifier',
+            'finance_officer'
         ].includes(role.value);
 
         if (requiresPtj) {
@@ -1366,7 +1367,7 @@ document.addEventListener('DOMContentLoaded', function () {
             ptj.required = true;
 
             departmentNote.textContent =
-                'PTJ Department is required for PTJ, KJ and Verifier users.';
+                'PTJ Department is required for PTJ, KJ, Verifier and Finance Officer users.';
 
         } else {
 
@@ -1376,7 +1377,7 @@ document.addEventListener('DOMContentLoaded', function () {
             ptj.required = false;
 
             departmentNote.textContent =
-                'PTJ Department is not applicable for Finance Officer, Urus Setia or Bendahari users.';
+                'PTJ Department is not applicable for Urus Setia or Bendahari users.';
         }
     }
 
@@ -1419,6 +1420,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     selectedRole === 'kj'
                     ||
                     selectedRole === 'verifier'
+                    ||
+                    selectedRole === 'finance_officer'
                 ) {
 
                     ptj.value =

@@ -92,15 +92,20 @@
     <header class="fo-header">
         <h1>Finance Officer Dashboard</h1>
         <p>Welcome, {{ auth()->user()->user_name }}. Prepare Local Orders for eligible procurement requests.</p>
+        <p><strong>Assigned PTJ:</strong> {{ auth()->user()->ptjDepartment?->department_name ?? 'Unassigned' }}</p>
     </header>
 
     <section class="fo-panel">
         <span class="fo-label">Finance Officer · Order Execution</span>
         <h2>Local Order Preparation</h2>
         <p>Prepare Draft Local Orders for KJ-approved lower-value requests and for higher-value requests with a verified Approved JKSH B decision.</p>
-        <a href="{{ route('finance.lo.index') }}" class="fo-action">
-            Open Local Order Preparation
-        </a>
+        @if (auth()->user()->ptj_id !== null)
+            <a href="{{ route('finance.lo.index') }}" class="fo-action">
+                Open Local Order Preparation
+            </a>
+        @else
+            <div class="fo-note">No PTJ department assigned. Please contact your system administrator to enable Local Order Preparation.</div>
+        @endif
     </section>
 
     

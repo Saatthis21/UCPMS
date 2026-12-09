@@ -229,6 +229,41 @@ class LocalOrderDocumentWorkflowTest extends TestCase
         $this->actingAs($users['ptj'])->get(route('ptj.orders.local-order', $lo))->assertOk();
     }
 
+    public function test_finance_officer_access_is_limited_to_assigned_ptj(): void
+    {
+        $own = $this->scenario(false);
+        $other = $this->scenario(true);
+        $own['request']->update(['request_title' => 'Own PTJ LO ' . $own['request']->getKey()]);
+        $other['request']->update(['request_title' => 'Other PTJ LO ' . $other['request']->getKey()]);
+
+        $officer = $own['users']['finance_officer'];
+        $otherOfficer = $other['users']['finance_officer'];
+        $generatePayload = [
+            'required_delivery_date' => now()->addDays(10)->toDateString(),
+            'unit_prices' => [$own['item']->getKey() => $own['amount'] / 2],
+        ];
+        $this->actingAs($officer)->get(route('finance.lo.index'))
+            ->assertOk()->assertSee($own['request']->request_title)
+            ->assertDontSee($other['request']->request_title);
+        $this->get(route('finance.lo.draft', $own['request']))->assertOk();
+        $this->get(route('finance.lo.draft', $other['request']))->assertForbidden();
+        $this->post(route('finance.lo.generate', $other['request']), [])->assertForbidden();
+
+        $this->post(route('finance.lo.generate', $own['request']), $generatePayload)
+            ->assertRedirect(route('finance.lo.index', ['tab' => 'prepared']));
+        $lo = LocalOrder::where('procurement_request_id', $own['request']->getKey())->firstOrFail();
+        $this->get(route('finance.lo.pdf', $lo))->assertOk();
+        $this->actingAs($otherOfficer)->get(route('finance.lo.index', ['tab' => 'prepared']))
+            ->assertOk()->assertDontSee($lo->lo_number);
+        $this->get(route('finance.lo.pdf', $lo))->assertForbidden();
+
+        $officer->update(['ptj_id' => null]);
+        $this->actingAs($officer->fresh())->get(route('finance.lo.index'))->assertForbidden();
+        $this->get(route('finance.lo.draft', $own['request']))->assertForbidden();
+        $this->post(route('finance.lo.generate', $own['request']), $generatePayload)->assertForbidden();
+        $this->get(route('finance.lo.pdf', $lo))->assertForbidden();
+    }
+
     public function test_lower_value_local_order(): void
     {
         $this->exercise(false);

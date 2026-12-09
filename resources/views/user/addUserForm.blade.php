@@ -1729,10 +1729,9 @@
                                 Role Assignment Rule
                             </strong>
 
-                            PTJ Administrative Staff, PTJ Verifier and Ketua Jabatan
+                            PTJ Administrative Staff, PTJ Verifier, Ketua Jabatan and Finance Officer
                             must be assigned to a valid PTJ Department.
-                            Finance Officer and Bendahari operate under Jabatan
-                            Bendahari and do not require PTJ Department mapping.
+                            Bendahari and Urus Setia do not require PTJ Department mapping.
 
                         </div>
 
@@ -2230,6 +2229,8 @@ document.addEventListener('DOMContentLoaded', function () {
             selectedRole === 'kj'
             ||
             selectedRole === 'verifier'
+            ||
+            selectedRole === 'finance_officer'
         ) {
             ptjSelect.disabled =
                 false;
@@ -2244,13 +2245,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 'Select PTJ Department';
 
            ptjNoteText.textContent =
-                 'PTJ Department is required for PTJ, KJ and Verifier users.';
+                 'PTJ Department is required for PTJ, KJ, Verifier and Finance Officer users.';
 
 
         } else if (
             selectedRole === 'bendahari'
-            ||
-            selectedRole === 'finance_officer'
             || selectedRole === 'urus_setia'
         ) {
             ptjSelect.value =
@@ -2269,7 +2268,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 'Not Applicable';
 
             ptjNoteText.textContent =
-                'PTJ Department is not required for Finance Officer, Urus Setia or Bendahari.';
+                'PTJ Department is not required for Urus Setia or Bendahari.';
 
 
         } else {
@@ -2310,7 +2309,7 @@ document.addEventListener('DOMContentLoaded', function () {
     updatePtjField();
 
 
-    @if (in_array(old('role'), ['ptj', 'kj', 'verifier'], true))
+    @if (in_array(old('role'), ['ptj', 'kj', 'verifier', 'finance_officer'], true))
 
         ptjSelect.value =
             @json((string) old('ptj_id'));

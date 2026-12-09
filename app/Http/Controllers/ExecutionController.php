@@ -212,8 +212,8 @@ public function draftLO(
     abort_unless($user?->role === 'finance_officer', 403);
 
     if (
-        $user->ptj_id !== null
-        && (int) $user->ptj_id !== (int) $procurementRequest->ptj_id
+        $user->ptj_id === null
+        || (int) $user->ptj_id !== (int) $procurementRequest->ptj_id
     ) {
         abort(403, 'You cannot prepare an LO for this department.');
     }
@@ -280,8 +280,8 @@ public function generateLO(
     abort_unless($user?->role === 'finance_officer', 403);
 
     if (
-        $user->ptj_id !== null
-        && (int) $user->ptj_id !== (int) $procurementRequest->ptj_id
+        $user->ptj_id === null
+        || (int) $user->ptj_id !== (int) $procurementRequest->ptj_id
     ) {
         abort(403);
     }
@@ -437,8 +437,8 @@ public function generateLO(
             );
 
             if (
-                $user->ptj_id !== null
-                && (int) $user->ptj_id !== (int) $locked->ptj_id
+                $user->ptj_id === null
+                || (int) $user->ptj_id !== (int) $locked->ptj_id
             ) {
                 abort(403);
             }
@@ -585,12 +585,11 @@ public function showLocalOrder(
             403
         );
     } elseif ($role === 'finance_officer') {
-        if ($user->ptj_id !== null) {
-            abort_unless(
-                (int) $user->ptj_id === (int) $procurement->ptj_id,
-                403
-            );
-        }
+        abort_unless(
+            $user->ptj_id !== null
+            && (int) $user->ptj_id === (int) $procurement->ptj_id,
+            403
+        );
     } else {
         abort(403);
     }
@@ -622,6 +621,8 @@ public function showLocalOrder(
         ),
         [
             'Content-Type' => 'application/pdf',
+            'Cache-Control' => 'private, no-store, no-cache, must-revalidate',
+            'Pragma' => 'no-cache',
             'Content-Disposition' =>
                 'inline; filename="'
                 . $localOrder->lo_number
@@ -2229,6 +2230,7 @@ public function financeLOQueue(Request $request): View
     $user = auth()->user();
 
     abort_unless($user?->role === 'finance_officer', 403);
+    abort_if($user->ptj_id === null, 403, 'No PTJ department assigned. Please contact the administrator.');
 
     $limit = ProcurementValueClassifier::DELEGATED_LIMIT_CENTS / 100;
     $max = ProcurementValueClassifier::DIRECT_PURCHASE_LIMIT_CENTS / 100;
@@ -2263,11 +2265,8 @@ public function financeLOQueue(Request $request): View
             });
         });
 
-    // Assigned finance staff see only their PTJ.
-    // Central finance accounts with no PTJ assignment see all.
-    if ($user->ptj_id !== null) {
-        $query->where('ptj_id', $user->ptj_id);
-    }
+    // Finance Officers may only access requests from their assigned PTJ.
+    $query->where('ptj_id', $user->ptj_id);
 
     $pendingCount = (clone $query)->count();
 
@@ -2301,9 +2300,7 @@ public function financeLOQueue(Request $request): View
 
     $tab = $request->query('tab') === 'prepared' ? 'prepared' : 'pending';
     $preparedQuery = LocalOrder::query()->whereHas('procurementRequest', function ($q) use ($user) {
-        if ($user->ptj_id !== null) {
-            $q->where('ptj_id', $user->ptj_id);
-        }
+        $q->where('ptj_id', $user->ptj_id);
     });
     $preparedCount = (clone $preparedQuery)->count();
     if ($search !== '') {
