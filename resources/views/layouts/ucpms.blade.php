@@ -1,3 +1,4 @@
+
 @php
     $user = auth()->user();
     $role = $user->role;
@@ -6,13 +7,37 @@
     |--------------------------------------------------------------------------
     | UCPMS Role Themes
     |--------------------------------------------------------------------------
-    | PTJ        = Blue / Teal
-    | KJ         = Red / Pink
-    | Bendahari  = Green
-    | Admin      = Purple / Lavender
+    | PTJ             = Blue / Teal
+    | PTJ Verifier    = Teal
+    | KJ              = Red / Pink
+    | Finance Officer = Green
+    | Bendahari       = Green
+    | Admin           = Purple / Lavender
     */
 
-    if ($role === 'kj') {
+    if ($role === 'ptj') {
+
+        $primary = '#1769e8';
+        $primaryDark = '#1256c4';
+        $secondary = '#18b8b2';
+
+        $soft = '#edf3ff';
+        $softStrong = '#e0f2fe';
+
+        $roleLabel = 'PTJ Staff';
+
+    } elseif ($role === 'verifier') {
+
+        $primary = '#087f8c';
+        $primaryDark = '#086875';
+        $secondary = '#18b8b2';
+
+        $soft = '#e5f7f5';
+        $softStrong = '#c9ede8';
+
+        $roleLabel = 'PTJ Verifier';
+
+    } elseif ($role === 'kj') {
 
         $primary = '#c9152d';
         $primaryDark = '#a80f24';
@@ -22,6 +47,28 @@
         $softStrong = '#ffe4e8';
 
         $roleLabel = 'Ketua Jabatan (KJ)';
+
+    } elseif ($role === 'finance_officer') {
+
+        $primary = '#176b43';
+        $primaryDark = '#115332';
+        $secondary = '#4cae79';
+
+        $soft = '#e9f5ec';
+        $softStrong = '#d5eddd';
+
+        $roleLabel = 'Finance Officer';
+
+    } elseif ($role === 'urus_setia') {
+
+        $primary = '#7652a3';
+        $primaryDark = '#5b3d81';
+        $secondary = '#9b78c3';
+
+        $soft = '#f6f1fb';
+        $softStrong = '#eadef4';
+
+        $roleLabel = 'Urus Setia Perolehan';
 
     } elseif ($role === 'bendahari') {
 
@@ -54,7 +101,7 @@
         $soft = '#edf3ff';
         $softStrong = '#e0f2fe';
 
-        $roleLabel = 'PTJ Staff';
+        $roleLabel = 'Unknown Role';
     }
 @endphp
 
@@ -73,7 +120,6 @@
     <title>
         @yield('title', 'UCPMS')
     </title>
-
 
     <style>
 
@@ -107,18 +153,15 @@
                 0 10px 30px rgba(30, 64, 175, 0.07);
         }
 
-
         * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
         }
 
-
         html {
             scroll-behavior: smooth;
         }
-
 
         body {
 
@@ -133,16 +176,13 @@
                 sans-serif;
 
             background: var(--background);
-
             color: var(--text);
         }
-
 
         a {
             text-decoration: none;
             color: inherit;
         }
-
 
         button,
         input,
@@ -150,7 +190,6 @@
         textarea {
             font: inherit;
         }
-
 
         /* =========================================================
            TOP ACCENT
@@ -167,7 +206,6 @@
                     var(--secondary)
                 );
         }
-
 
         /* =========================================================
            NAVBAR
@@ -192,7 +230,6 @@
             z-index: 1000;
         }
 
-
         .navbar-inner {
 
             width: 100%;
@@ -207,7 +244,6 @@
             gap: 22px;
         }
 
-
         /* =========================================================
            BRAND
         ========================================================= */
@@ -220,8 +256,8 @@
             align-items: center;
         }
 
-
         .brand-icon {
+
             width: 46px;
             height: 46px;
 
@@ -236,13 +272,13 @@
         }
 
         .brand-icon img {
+
             width: 46px;
             height: 46px;
 
             object-fit: contain;
             display: block;
         }
-
 
         .brand-name {
 
@@ -254,7 +290,6 @@
             color: var(--navy);
         }
 
-
         .brand-description {
 
             margin-top: 2px;
@@ -264,7 +299,6 @@
 
             color: var(--muted);
         }
-
 
         /* =========================================================
            NAVIGATION
@@ -280,7 +314,6 @@
 
             gap: 5px;
         }
-
 
         .nav-link {
 
@@ -303,7 +336,6 @@
             transition: 0.2s ease;
         }
 
-
         .nav-link svg {
 
             width: 19px;
@@ -312,14 +344,12 @@
             flex-shrink: 0;
         }
 
-
         a.nav-link:hover {
 
             background: var(--primary-soft);
 
             color: var(--primary);
         }
-
 
         .nav-link.active {
 
@@ -330,12 +360,10 @@
             font-weight: 700;
         }
 
-
         .nav-link.disabled {
 
             cursor: default;
         }
-
 
         /* =========================================================
            USER AREA
@@ -351,7 +379,6 @@
 
             gap: 11px;
         }
-
 
         .user-avatar {
 
@@ -374,26 +401,22 @@
             color: #ffffff;
         }
 
-
         .user-avatar svg {
 
             width: 24px;
             height: 24px;
         }
 
-
         .user-details {
 
             line-height: 1.3;
         }
-
 
         .user-name {
 
             max-width: 155px;
 
             overflow: hidden;
-
             text-overflow: ellipsis;
 
             white-space: nowrap;
@@ -404,7 +427,6 @@
             color: var(--navy);
         }
 
-
         .user-role {
 
             margin-top: 3px;
@@ -413,7 +435,6 @@
 
             color: var(--muted);
         }
-
 
         .logout-button {
 
@@ -432,7 +453,6 @@
             transition: 0.2s;
         }
 
-
         .logout-button:hover {
 
             background: var(--primary-soft);
@@ -440,13 +460,11 @@
             color: var(--primary);
         }
 
-
         .logout-button svg {
 
             width: 20px;
             height: 20px;
         }
-
 
         /* =========================================================
            PAGE CONTAINER
@@ -462,7 +480,6 @@
             padding: 36px 38px 20px;
         }
 
-
         /* =========================================================
            COMMON WELCOME SECTION
         ========================================================= */
@@ -476,7 +493,6 @@
             margin-bottom: 26px;
         }
 
-
         .welcome-small {
 
             margin-bottom: 5px;
@@ -485,7 +501,6 @@
 
             color: #506079;
         }
-
 
         .welcome-title {
 
@@ -498,7 +513,6 @@
             color: var(--navy);
         }
 
-
         .welcome-description {
 
             margin-top: 8px;
@@ -507,7 +521,6 @@
 
             color: var(--muted);
         }
-
 
         .welcome-decoration {
 
@@ -518,7 +531,6 @@
 
             opacity: 0.75;
         }
-
 
         .welcome-circle-one,
         .welcome-circle-two,
@@ -536,7 +548,6 @@
                 );
         }
 
-
         .welcome-circle-one {
 
             width: 75px;
@@ -545,7 +556,6 @@
             right: 15px;
             top: 2px;
         }
-
 
         .welcome-circle-two {
 
@@ -556,7 +566,6 @@
             top: 25px;
         }
 
-
         .welcome-circle-three {
 
             width: 20px;
@@ -565,7 +574,6 @@
             right: 123px;
             top: 7px;
         }
-
 
         /* =========================================================
            RESPONSIVE
@@ -577,32 +585,26 @@
                 padding: 0 20px;
             }
 
-
             .brand {
                 min-width: auto;
             }
-
 
             .brand-description {
                 display: none;
             }
 
-
             .nav-link span {
                 display: none;
             }
-
 
             .nav-link {
                 padding: 11px;
             }
 
-
             .navbar-user {
                 min-width: auto;
             }
         }
-
 
         @media (max-width: 760px) {
 
@@ -613,11 +615,9 @@
                 padding: 16px;
             }
 
-
             .navbar-inner {
                 flex-wrap: wrap;
             }
-
 
             .main-nav {
 
@@ -632,32 +632,26 @@
                 padding-bottom: 3px;
             }
 
-
             .nav-link span {
                 display: inline;
             }
-
 
             .user-details {
                 display: none;
             }
 
-
             .page-container {
                 padding: 25px 17px;
             }
-
 
             .welcome-decoration {
                 display: none;
             }
 
-
             .welcome-title {
                 font-size: 24px;
             }
         }
-
 
         /* =========================================================
            PAGE-SPECIFIC CSS
@@ -669,17 +663,13 @@
 
 </head>
 
-
 <body>
 
-
 <div class="top-accent"></div>
-
 
 <header class="navbar">
 
     <div class="navbar-inner">
-
 
         <!-- =====================================================
              UCPMS BRAND
@@ -688,12 +678,13 @@
         <div class="brand">
 
             <div class="brand-icon">
+
                 <img
                     src="{{ asset('images/ucpms-logo.png') }}"
                     alt="UCPMS Logo"
                 >
-            </div>
 
+            </div>
 
             <div>
 
@@ -710,21 +701,17 @@
 
         </div>
 
-
-
         <!-- =====================================================
              ROLE NAVIGATION
         ====================================================== -->
 
         <nav class="main-nav">
 
-
             {{-- =================================================
                  PTJ NAVIGATION
             ================================================== --}}
 
             @if ($role === 'ptj')
-
 
                 <a
                     href="{{ route('ptj.dashboard') }}"
@@ -779,7 +766,6 @@
 
                 </a>
 
-
                 <a
                     href="{{ route('profile.show') }}"
                     class="nav-link {{ request()->routeIs('profile.*') ? 'active' : '' }}"
@@ -806,7 +792,6 @@
                     <span>Profile</span>
 
                 </a>
-
 
                 <a
                     href="{{ route('ptj.procurement.index') }}"
@@ -836,7 +821,6 @@
                     <span>Procurement Request</span>
 
                 </a>
-
 
                 <a
                     href="{{ route('ptj.orders.index') }}"
@@ -869,13 +853,131 @@
 
                 </a>
 
+            {{-- =================================================
+                 PTJ VERIFIER NAVIGATION
+            ================================================== --}}
+
+            @elseif ($role === 'verifier')
+
+                <a
+                    href="{{ route('verifier.dashboard') }}"
+                    class="nav-link {{ request()->routeIs('verifier.dashboard') ? 'active' : '' }}"
+                >
+
+                    <svg viewBox="0 0 24 24" fill="none">
+
+                        <rect
+                            x="3"
+                            y="3"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                        <rect
+                            x="14"
+                            y="3"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                        <rect
+                            x="3"
+                            y="14"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                        <rect
+                            x="14"
+                            y="14"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                    </svg>
+
+                    <span>Dashboard</span>
+
+                </a>
+
+                <a
+                    href="{{ route('profile.show') }}"
+                    class="nav-link {{ request()->routeIs('profile.*') ? 'active' : '' }}"
+                >
+
+                    <svg viewBox="0 0 24 24" fill="none">
+
+                        <circle
+                            cx="12"
+                            cy="8"
+                            r="4"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                        <path
+                            d="M4 21C4.8 16.8 7.4 15 12 15C16.6 15 19.2 16.8 20 21"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                    </svg>
+
+                    <span>Profile</span>
+
+                </a>
+
+
+                {{-- Verifier - Pending Verification List --}}
+                <a
+                    href="{{ route('verifier.approvals.index') }}"
+                    class="nav-link {{
+                        request()->routeIs('verifier.approvals.*')
+                            ? 'active'
+                            : ''
+                    }}"
+                >
+                    <svg viewBox="0 0 24 24" fill="none">
+
+                        <rect
+                            x="5" y="3"
+                            width="14" height="18"
+                            rx="2"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                        <path
+                            d="M9 8H15M9 12H15M9 16H12"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                        />
+
+                    </svg>
+
+                    <span>Pending Verification</span>
+
+                </a>
+
 
             {{-- =================================================
                  KJ NAVIGATION
             ================================================== --}}
 
             @elseif ($role === 'kj')
-
 
                 <a
                     href="{{ route('kj.dashboard') }}"
@@ -930,7 +1032,6 @@
 
                 </a>
 
-
                 <a
                     href="{{ route('profile.show') }}"
                     class="nav-link {{ request()->routeIs('profile.*') ? 'active' : '' }}"
@@ -957,7 +1058,6 @@
                     <span>Profile</span>
 
                 </a>
-
 
                 <a
                     href="{{ route('kj.approvals.index') }}"
@@ -992,7 +1092,6 @@
                     <span>Pending Approvals</span>
 
                 </a>
-
 
                 <a
                     href="{{ route('kj.approvals.history') }}"
@@ -1030,14 +1129,144 @@
 
                 </a>
 
+            {{-- =================================================
+                 FINANCE OFFICER NAVIGATION
+            ================================================== --}}
 
+                <a
+                    href="{{ route('kj.lo.index') }}"
+                    class="nav-link {{ request()->routeIs('kj.lo.*') ? 'active' : '' }}"
+                >
+                    <svg viewBox="0 0 24 24" fill="none">
+                        <rect x="4" y="4" width="16" height="16" rx="2"
+                              stroke="currentColor" stroke-width="1.8"/>
+                        <path d="M8 9H16M8 13H14M8 17H12"
+                              stroke="currentColor" stroke-width="1.8"/>
+                    </svg>
+                    <span>Pending LO Approvals</span>
+                </a>
+
+            @elseif ($role === 'finance_officer')
+
+                <a
+                    href="{{ route('finance_officer.dashboard') }}"
+                    class="nav-link {{ request()->routeIs('finance_officer.dashboard') ? 'active' : '' }}"
+                >
+
+                    <svg viewBox="0 0 24 24" fill="none">
+
+                        <rect
+                            x="3"
+                            y="3"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                        <rect
+                            x="14"
+                            y="3"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                        <rect
+                            x="3"
+                            y="14"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                        <rect
+                            x="14"
+                            y="14"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                    </svg>
+
+                    <span>Dashboard</span>
+
+                </a>
+
+                <a
+                    href="{{ route('profile.show') }}"
+                    class="nav-link {{ request()->routeIs('profile.*') ? 'active' : '' }}"
+                >
+
+                    <svg viewBox="0 0 24 24" fill="none">
+
+                        <circle
+                            cx="12"
+                            cy="8"
+                            r="4"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                        <path
+                            d="M4 21C4.8 16.8 7.4 15 12 15C16.6 15 19.2 16.8 20 21"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
+
+                    </svg>
+
+                    <span>Profile</span>
+
+                </a>
 
             {{-- =================================================
                  BENDAHARI NAVIGATION
             ================================================== --}}
 
-            @elseif ($role === 'bendahari')
+                <a
+                    href="{{ route('finance.lo.index') }}"
+                    class="nav-link {{ request()->routeIs('finance.lo.*') ? 'active' : '' }}"
+                >
+                    <svg viewBox="0 0 24 24" fill="none">
+                        <rect x="4" y="4" width="16" height="16" rx="2"
+                              stroke="currentColor" stroke-width="1.8"/>
+                        <path d="M8 9H16M8 13H14M8 17H12"
+                              stroke="currentColor" stroke-width="1.8"/>
+                    </svg>
+                    <span>Local Order Preparation</span>
+                </a>
 
+            @elseif ($role === 'urus_setia')
+
+                <a href="{{ route('urus_setia.jksh-b.index') }}"
+                   class="nav-link {{ request()->routeIs('urus_setia.jksh-b.*') ? 'active' : '' }}">
+                    <svg viewBox="0 0 24 24" fill="none">
+                        <path d="M4 5H20V19H4Z M8 9H16 M8 13H16 M8 17H13"
+                              stroke="currentColor" stroke-width="1.8"/>
+                    </svg>
+                    <span>JKSH B Decisions</span>
+                </a>
+
+                <a href="{{ route('profile.show') }}"
+                   class="nav-link {{ request()->routeIs('profile.*') ? 'active' : '' }}">
+                    <svg viewBox="0 0 24 24" fill="none">
+                        <circle cx="12" cy="8" r="4" stroke="currentColor" stroke-width="1.8"/>
+                        <path d="M4 21C5 16 8 15 12 15S19 16 20 21"
+                              stroke="currentColor" stroke-width="1.8"/>
+                    </svg>
+                    <span>Profile</span>
+                </a>
+
+            @elseif ($role === 'bendahari')
 
                 <a
                     href="{{ route('bendahari.dashboard') }}"
@@ -1092,7 +1321,6 @@
 
                 </a>
 
-
                 <a
                     href="{{ route('profile.show') }}"
                     class="nav-link {{ request()->routeIs('profile.*') ? 'active' : '' }}"
@@ -1119,7 +1347,6 @@
                     <span>Profile</span>
 
                 </a>
-
 
                 <a
                     href="{{ route('bendahari.approvals.index') }}"
@@ -1151,10 +1378,20 @@
 
                     </svg>
 
-                    <span>Pending Approvals</span>
+                    <span>JKSH B Verification</span>
 
                 </a>
 
+                <a href="{{ route('bendahari.lo.index') }}"
+                   class="nav-link {{ request()->routeIs('bendahari.lo.*') ? 'active' : '' }}">
+                    <svg viewBox="0 0 24 24" fill="none">
+                        <rect x="4" y="5" width="16" height="14" rx="2"
+                              stroke="currentColor" stroke-width="1.8"/>
+                        <path d="M8 9H16M8 13H16M8 17H12"
+                              stroke="currentColor" stroke-width="1.8"/>
+                    </svg>
+                    <span>Higher-Value LO Approval</span>
+                </a>
 
                 <a
                     href="{{ route('bendahari.approvals.history') }}"
@@ -1191,7 +1428,6 @@
                     <span>Approval History</span>
 
                 </a>
-
 
                 <a
                     href="{{ route('bendahari.payments.index') }}"
@@ -1233,193 +1469,194 @@
 
                 </a>
 
+            {{-- =================================================
+                 ADMIN NAVIGATION
+            ================================================== --}}
 
-                {{-- =================================================
-                    ADMIN NAVIGATION
-                ================================================== --}}
+            @elseif ($role === 'admin')
 
-                @elseif ($role === 'admin')
+                <a
+                    href="{{ route('admin.dashboard') }}"
+                    class="nav-link {{ request()->routeIs('admin.dashboard') ? 'active' : '' }}"
+                >
 
+                    <svg viewBox="0 0 24 24" fill="none">
 
-                    <a
-                        href="{{ route('admin.dashboard') }}"
-                        class="nav-link {{ request()->routeIs('admin.dashboard') ? 'active' : '' }}"
-                    >
+                        <rect
+                            x="3"
+                            y="3"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
-                        <svg viewBox="0 0 24 24" fill="none">
+                        <rect
+                            x="14"
+                            y="3"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
-                            <rect
-                                x="3"
-                                y="3"
-                                width="7"
-                                height="7"
-                                rx="1"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
+                        <rect
+                            x="3"
+                            y="14"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
-                            <rect
-                                x="14"
-                                y="3"
-                                width="7"
-                                height="7"
-                                rx="1"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
+                        <rect
+                            x="14"
+                            y="14"
+                            width="7"
+                            height="7"
+                            rx="1"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
-                            <rect
-                                x="3"
-                                y="14"
-                                width="7"
-                                height="7"
-                                rx="1"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
+                    </svg>
 
-                            <rect
-                                x="14"
-                                y="14"
-                                width="7"
-                                height="7"
-                                rx="1"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
+                    <span>Dashboard</span>
 
-                        </svg>
+                </a>
 
-                        <span>Dashboard</span>
+                <a
+                    href="{{ route('profile.show') }}"
+                    class="nav-link {{ request()->routeIs('profile.*') ? 'active' : '' }}"
+                >
 
-                    </a>
+                    <svg viewBox="0 0 24 24" fill="none">
 
+                        <circle
+                            cx="12"
+                            cy="8"
+                            r="4"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
-                    <a
-                        href="{{ route('profile.show') }}"
-                        class="nav-link {{ request()->routeIs('profile.*') ? 'active' : '' }}"
-                    >
+                        <path
+                            d="M4 21C4.8 16.8 7.4 15 12 15C16.6 15 19.2 16.8 20 21"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
-                        <svg viewBox="0 0 24 24" fill="none">
+                    </svg>
 
-                            <circle
-                                cx="12"
-                                cy="8"
-                                r="4"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
+                    <span>Profile</span>
 
-                            <path
-                                d="M4 21C4.8 16.8 7.4 15 12 15C16.6 15 19.2 16.8 20 21"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
+                </a>
 
-                        </svg>
+                <a
+                    href="{{ route('admin.users.index') }}"
+                    class="nav-link {{ request()->routeIs('admin.users.index') ? 'active' : '' }}"
+                >
 
-                        <span>Profile</span>
+                    <svg viewBox="0 0 24 24" fill="none">
 
-                    </a>
+                        <rect
+                            x="4"
+                            y="4"
+                            width="16"
+                            height="16"
+                            rx="2"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
+                        <path
+                            d="M8 8H16M8 12H16M8 16H13"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
-                    <a
-                        href="{{ route('admin.users.index') }}"
-                        class="nav-link {{ request()->routeIs('admin.users.index') ? 'active' : '' }}"
-                    >
+                    </svg>
 
-                        <svg viewBox="0 0 24 24" fill="none">
+                    <span>User Directory</span>
 
-                            <rect
-                                x="4"
-                                y="4"
-                                width="16"
-                                height="16"
-                                rx="2"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
+                </a>
 
-                            <path
-                                d="M8 8H16M8 12H16M8 16H13"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
+                <a
+                    href="{{ route('admin.users.create') }}"
+                    class="nav-link {{ request()->routeIs('admin.users.create') ? 'active' : '' }}"
+                >
 
-                        </svg>
+                    <svg viewBox="0 0 24 24" fill="none">
 
-                        <span>User Directory</span>
+                        <circle
+                            cx="9"
+                            cy="8"
+                            r="3"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
-                    </a>
+                        <path
+                            d="M3.5 19C4.2 15.8 6 14.5 9 14.5C10.6 14.5 11.8 14.8 12.8 15.5"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        />
 
+                        <path
+                            d="M17 11V19M13 15H21"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                        />
 
-                    <a
-                        href="{{ route('admin.users.create') }}"
-                        class="nav-link {{ request()->routeIs('admin.users.create') ? 'active' : '' }}"
-                    >
+                    </svg>
 
-                        <svg viewBox="0 0 24 24" fill="none">
+                    <span>Add User</span>
 
-                            <circle
-                                cx="9"
-                                cy="8"
-                                r="3"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
-
-                            <path
-                                d="M3.5 19C4.2 15.8 6 14.5 9 14.5C10.6 14.5 11.8 14.8 12.8 15.5"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                            />
-
-                            <path
-                                d="M17 11V19M13 15H21"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                                stroke-linecap="round"
-                            />
-
-                        </svg>
-
-                        <span>Add User</span>
-
-                    </a>
-
+                </a>
 
             @endif
 
-
             {{-- =================================================
-                COMMON REPORT
+                 COMMON REPORT
             ================================================== --}}
 
-            <a
-                href="{{ route('report.index') }}"
-                class="nav-link {{ request()->routeIs('report.*') ? 'active' : '' }}"
-            >
+            @if (in_array(
+                $role,
+                ['ptj', 'kj', 'bendahari', 'admin'],
+                true
+            ))
 
-                <svg viewBox="0 0 24 24" fill="none">
+                <a
+                    href="{{ route('report.index') }}"
+                    class="nav-link {{ request()->routeIs('report.*') ? 'active' : '' }}"
+                >
 
-                    <path
-                        d="M5 20V12M12 20V5M19 20V9"
-                        stroke="currentColor"
-                        stroke-width="1.8"
-                        stroke-linecap="round"
-                    />
+                    <svg viewBox="0 0 24 24" fill="none">
 
-                </svg>
+                        <path
+                            d="M5 20V12M12 20V5M19 20V9"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                        />
 
-                <span>Report</span>
+                    </svg>
 
-            </a>
+                    <span>Report</span>
 
+                </a>
+
+            @endif
 
             {{-- =================================================
                  COMMON HELP
             ================================================== --}}
-{{--
+
+            {{--
             <span class="nav-link disabled">
 
                 <svg viewBox="0 0 24 24" fill="none">
@@ -1451,18 +1688,15 @@
                 <span>Help & Support</span>
 
             </span>
---}}
+            --}}
 
         </nav>
-
-
 
         <!-- =====================================================
              LOGGED-IN USER
         ====================================================== -->
 
         <div class="navbar-user">
-
 
             <div class="user-avatar">
 
@@ -1486,7 +1720,6 @@
 
             </div>
 
-
             <div class="user-details">
 
                 <div class="user-name">
@@ -1499,7 +1732,6 @@
 
             </div>
 
-
             <form
                 method="POST"
                 action="{{ route('logout') }}"
@@ -1511,6 +1743,7 @@
                     type="submit"
                     class="logout-button"
                     title="Logout"
+                    aria-label="Logout"
                 >
 
                     <svg viewBox="0 0 24 24" fill="none">
@@ -1539,15 +1772,12 @@
 
             </form>
 
-
         </div>
 
 
     </div>
 
 </header>
-
-
 
 <!-- =========================================================
      PAGE CONTENT
@@ -1559,9 +1789,7 @@
 
 </main>
 
-
 @yield('page-script')
-
 
 </body>
 

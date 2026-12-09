@@ -5,7 +5,6 @@
 
 @section('page-style')
 
-<style>
 
     /* =========================================================
        HEADER
@@ -512,6 +511,12 @@
         cursor: pointer;
     }
 
+    /* KJ can see, but not change, a PTJ-proposed quotation. */
+    .quotation-radio:disabled {
+        cursor: not-allowed;
+        opacity: 0.85;
+    }
+
     .vendor-name {
         padding-right: 28px;
 
@@ -628,6 +633,69 @@
     .pdf-button svg {
         width: 16px;
         height: 16px;
+    }
+
+    /* KJ supplier document review: reuse private document access route. */
+    .kj-documents-panel {
+        margin-top: 11px;
+        padding: 11px;
+        border: 1px solid #cbdcf5;
+        border-radius: 10px;
+        background: #f4f8fe;
+    }
+
+    .kj-documents-heading {
+        margin-bottom: 5px;
+        font-size: 11px;
+        font-weight: 800;
+        color: #183153;
+    }
+
+    .kj-documents-summary {
+        margin-bottom: 9px;
+        font-size: 10px;
+        line-height: 1.55;
+        color: #526579;
+    }
+
+    .kj-document-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 5px;
+        padding: 8px;
+        border: 1px solid #dbe5f3;
+        border-radius: 7px;
+        background: #ffffff;
+    }
+
+    .kj-document-label {
+        flex: 1;
+        min-width: 0;
+        font-size: 10px;
+        font-weight: 650;
+        line-height: 1.45;
+        color: #334155;
+    }
+
+    .kj-document-link {
+        flex-shrink: 0;
+        color: #1766c0;
+        font-size: 10px;
+        font-weight: 800;
+        text-decoration: none;
+    }
+
+    .kj-document-link:hover {
+        text-decoration: underline;
+    }
+
+    .kj-document-missing {
+        flex-shrink: 0;
+        font-size: 10px;
+        font-weight: 800;
+        color: #b42318;
     }
 
     .selected-label {
@@ -853,6 +921,111 @@
 
         font-size: 10px;
         font-weight: 800;
+    }
+
+    /* =========================================================
+       PTJ PROPOSED VENDOR — KJ REVIEW
+       Read-only: locks KJ selection when a PTJ proposal exists.
+    ========================================================= */
+
+    .ptj-proposal-card .card-description {
+        line-height: 1.65;
+    }
+
+    .ptj-proposal-details {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+    }
+
+    .ptj-proposal-details .ptj-proposal-wide {
+        grid-column: 1 / -1;
+    }
+
+    .ptj-proposal-label {
+        display: block;
+        margin-bottom: 6px;
+        font-size: 10px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.35px;
+        color: var(--muted);
+    }
+
+    .ptj-proposal-value {
+        font-size: 13px;
+        font-weight: 750;
+        line-height: 1.6;
+        overflow-wrap: anywhere;
+        color: var(--navy);
+    }
+
+    .ptj-proposal-amount {
+        color: #087f69;
+        font-size: 17px;
+        font-weight: 850;
+    }
+
+    .ptj-proposal-justification {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        text-align: left;
+        padding: 13px 15px;
+        border: 1px solid #d9e9e5;
+        border-radius: 10px;
+        background: #f7fcfa;
+        color: #425466;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.75;
+    }
+
+    .ptj-proposal-advisory {
+        margin-top: 14px;
+        padding: 11px 13px;
+        border-radius: 9px;
+        background: #eef8f5;
+        color: #266857;
+        font-size: 11px;
+        line-height: 1.7;
+    }
+
+    .ptj-proposal-empty {
+        padding: 13px 15px;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        color: #64748b;
+        background: #f8fafc;
+        font-size: 12px;
+    }
+
+    .quotation-card.ptj-proposed {
+        outline: 2px solid #0d9488;
+        outline-offset: -3px;
+    }
+
+    .quotation-card.ptj-proposed.selected {
+        border-color: var(--primary);
+    }
+
+    .ptj-proposed-badge {
+        margin-top: 10px;
+        padding: 7px 10px;
+        border-radius: 8px;
+        background: #dcfce9;
+        color: #047857;
+        text-align: center;
+        font-size: 10px;
+        font-weight: 800;
+    }
+
+    @media (max-width: 520px) {
+        .ptj-proposal-details {
+            grid-template-columns: 1fr;
+        }
+        .ptj-proposal-details .ptj-proposal-wide {
+            grid-column: auto;
+        }
     }
 
     /* =========================================================
@@ -1182,8 +1355,6 @@
 
     }
 
-</style>
-
 @endsection
 
 
@@ -1193,11 +1364,45 @@
 @php
 
     $historyMode = $historyMode ?? false;
+    $jkshBMode = $jkshBMode ?? false;
+    $jkshBDecision = $jkshBDecision ?? null;
 
     $approvalRole = $approvalRole ?? 'kj';
 
     $isBendahari =
         $approvalRole === 'bendahari';
+
+    /*
+    | PTJ-proposed vendor is selected for departmental review.
+    | On new requests it remains locked; historical requests may
+    | retain the older manual-selection behavior.
+    */
+    $ptjProposedQuotation = null;
+
+    if (!$isBendahari && $procurementRequest->proposed_quotation_id !== null) {
+        $ptjProposedQuotation = $procurementRequest
+            ->quotations
+            ->firstWhere(
+                'quotation_id',
+                $procurementRequest->proposed_quotation_id
+            );
+    }
+
+    $ptjProposalJustification = trim(
+        (string) ($procurementRequest->selection_justification ?? '')
+    );
+
+    /*
+    | If the PTJ submitted a valid proposal, KJ reviews it read-only.
+    | Older pre-Verifier requests may have no proposal; retain their
+    | existing manual selection behavior for compatibility.
+    | Viewing the page never modifies the database.
+    */
+    $hasLockedPtjProposal = !$isBendahari && $ptjProposedQuotation !== null;
+
+    $kjDefaultQuotationId = $hasLockedPtjProposal
+        ? $ptjProposedQuotation->quotation_id
+        : old('selected_quotation_id');
 
 
     $requestId = 'PR-' . str_pad(
@@ -1250,14 +1455,17 @@
     $statusClass = match ($currentStatus) {
 
         'Approved_KJ',
-        'Approved_Bendahari'
+        'Approved_Bendahari',
+        'Approved_JKSH'
             => 'status-approved',
 
         'Rejected_KJ',
-        'Rejected_Bendahari'
+        'Rejected_Bendahari',
+        'Rejected_JKSH'
             => 'status-rejected',
 
-        'Pending_Edit'
+        'Pending_Edit',
+        'Pending_JKSH_Correction'
             => 'status-returned',
 
         default
@@ -1294,11 +1502,11 @@
         &&
         $isBendahari
         &&
-        $currentStatus === 'Approved_KJ'
+        $currentStatus === 'Pending_JKSH_Verification'
     ) {
 
         $displayStatusLabel =
-            'Pending Bendahari Approval';
+            'Pending JKSH B Verification';
 
         $displayStatusClass =
             'status-pending';
@@ -1322,7 +1530,7 @@
                 ? 'Approval Details'
                 : (
                     $isBendahari
-                        ? 'Bendahari Review'
+                        ? 'JKSH B Decision Verification'
                         : 'Review Procurement Request'
                 )
             }}
@@ -1381,6 +1589,32 @@
 
 
 
+@if (!$isBendahari)
+    @php
+        $kjRoutingQuote = $procurementRequest->approved_amount
+            ?? $ptjProposedQuotation?->total_amount;
+        $kjRoutingCents = \App\Services\ProcurementValueClassifier::routingCents(
+            $procurementRequest->estimated_amount,
+            $kjRoutingQuote
+        );
+        $kjRoute = \App\Services\ProcurementValueClassifier::category(
+            $procurementRequest->estimated_amount,
+            $kjRoutingQuote
+        );
+    @endphp
+    <div class="review-header" style="padding:14px 18px; margin-bottom:16px;" role="note">
+        <div>
+            <strong>System-determined procurement route:</strong>
+            {{ $kjRoute === 'higher' ? 'Above RM20,000 — higher-value' : 'Up to RM20,000 — delegated' }}
+            (RM {{ number_format($kjRoutingCents / 100, 2) }}).
+            @if ($kjRoute === 'higher')
+                KJ approval is for the departmental RQ only. Additional higher-value authorization
+                is required before Finance Officer LO generation; that stage is still under development.
+            @endif
+        </div>
+    </div>
+@endif
+
 {{-- =========================================================
      VALIDATION
 ========================================================= --}}
@@ -1399,7 +1633,7 @@
      APPROVE FORM
 ========================================================= --}}
 
-@if (!$historyMode)
+@if (!$historyMode && !$jkshBMode)
 
     <form
         id="approveForm"
@@ -1411,6 +1645,17 @@
     >
 
         @csrf
+
+        {{-- Disabled radio buttons are not submitted by browsers.
+             Post the PTJ proposal as a hidden value; the controller
+             independently enforces that the value cannot be changed. --}}
+        @if ($hasLockedPtjProposal)
+            <input
+                type="hidden"
+                name="selected_quotation_id"
+                value="{{ $ptjProposedQuotation->quotation_id }}"
+            >
+        @endif
 
 @endif
 
@@ -1650,8 +1895,120 @@
 
 
 
+        {{-- =====================================================
+             PTJ VENDOR PROPOSAL — KJ ONLY
+             Displayed independently from Gemini and KJ decision.
+        ====================================================== --}}
+
+        @if (!$isBendahari)
+
+            <section class="review-card ptj-proposal-card">
+
+                <div class="card-header">
+                    <div class="card-title">PTJ Vendor Proposal</div>
+                    <div class="card-description">
+                        Review the vendor proposed by PTJ and the written justification.
+                        This is not the KJ's approval decision.
+                    </div>
+                </div>
+
+                <div class="card-body">
+
+                    @if ($ptjProposedQuotation)
+
+                        <div class="ptj-proposal-details">
+
+                            <div>
+                                <span class="ptj-proposal-label">Proposed Vendor</span>
+                                <div class="ptj-proposal-value">
+                                    {{ $ptjProposedQuotation->vendor?->company_name ?? 'Vendor' }}
+                                </div>
+                            </div>
+
+                            <div>
+                                <span class="ptj-proposal-label">Quotation Amount</span>
+                                <div class="ptj-proposal-amount">
+                                    RM {{ number_format((float) $ptjProposedQuotation->total_amount, 2) }}
+                                </div>
+                            </div>
+
+                            <div class="ptj-proposal-wide">
+                                <span class="ptj-proposal-label">PTJ Selection Justification</span>
+                                <div class="ptj-proposal-justification">{{ $ptjProposalJustification !== '' ? $ptjProposalJustification : 'No justification recorded.' }}</div>
+                            </div>
+
+                        </div>
+
+                        @if (!$historyMode)
+                            <div class="ptj-proposal-advisory">
+                                PTJ's proposed quotation is fixed for this review.
+                                Compare it with the other quotations and Gemini's
+                                advisory recommendation. Approve it if acceptable;
+                                otherwise return the request to PTJ for correction
+                                or reject the request.
+                            </div>
+                        @endif
+
+                    @else
+                        <div class="ptj-proposal-empty">
+                            No PTJ vendor proposal is recorded for this request.
+                        </div>
+                    @endif
+
+                </div>
+
+            </section>
+
+        @endif
+
+        {{-- JKSH B mode reuses this existing shared approvalDetails page.
+             No direct Bendahari RQ approve/reject operation is available. --}}
+        @if ($jkshBMode && $isBendahari && $jkshBDecision)
+            <section class="review-card" id="jksh-decision">
+                <div class="card-header">
+                    <div class="card-title">Official JKSH B Committee Decision</div>
+                    <div class="card-description">Recorded by Urus Setia Perolehan. Bendahari reviews evidence independently; this is not an LO approval.</div>
+                </div>
+                <div class="card-body">
+                    <div class="history-decision">
+                        <div class="history-decision-row"><span class="history-label">Committee Outcome</span><span class="history-value">{{ $jkshBDecision->committee_decision }}</span></div>
+                        <div class="history-decision-row"><span class="history-label">Reference</span><span class="history-value">{{ $jkshBDecision->decision_reference }}</span></div>
+                        <div class="history-decision-row"><span class="history-label">Decision Date</span><span class="history-value">{{ optional($jkshBDecision->decision_date)->format('d M Y') ?? '-' }}</span></div>
+                        <div class="history-decision-row"><span class="history-label">Recorded By</span><span class="history-value">{{ $jkshBDecision->recorder?->user_name ?? '-' }}</span></div>
+                        <div class="history-decision-row"><span class="history-label">{{ $jkshBDecision->verification_status === 'Verified' && $jkshBDecision->committee_decision === 'Approved' ? 'Final JKSH B-approved Vendor' : 'KJ-selected Vendor' }}</span><span class="history-value">{{ $procurementRequest->selectedQuotation?->vendor?->company_name ?? '-' }} (RM {{ number_format((float)$procurementRequest->approved_amount, 2) }})</span></div>
+                        <div class="history-decision-row"><span class="history-label">Official Committee-selected Vendor</span><span class="history-value">{{ $jkshBDecision->selectedQuotation?->vendor?->company_name ?? 'Not applicable' }} @if($jkshBDecision->selectedQuotation) (RM {{ number_format((float)$jkshBDecision->selectedQuotation->total_amount, 2) }}) @endif</span></div>
+                        @if($jkshBDecision->verification_status === 'Verified' && $jkshBDecision->committee_decision === 'Approved')
+                            <p style="font-size:12px;color:#64748b;">The earlier KJ selection remains recorded in the procurement audit history. The final quotation shown above is the verified committee choice.</p>
+                        @endif
+                        <div class="history-decision-row"><span class="history-label">Verification Status</span><span class="history-value">{{ $jkshBDecision->verification_status }}</span></div>
+                    </div>
+                    <p style="margin-top:14px; margin-bottom:12px"><strong>Recorded justification/notes:</strong> {{ $jkshBDecision->decision_remarks }}</p>
+                    <a class="back-button" target="_blank" rel="noopener noreferrer" href="{{ route('jksh-b.documents.evidence', $procurementRequest) }}">Open Official JKSH B Evidence (PDF)</a>
+                    @if($jkshBDecision->verification_remarks)
+                        <p style="margin-top:12px"><strong>Verification/return remarks:</strong> {{ $jkshBDecision->verification_remarks }}</p>
+                    @endif
+                    @if ($historyMode)
+                        <p style="margin-top:14px">Verified by {{ $jkshBDecision->verifier?->user_name ?? 'Bendahari' }} on {{ optional($jkshBDecision->verified_at)->format('d M Y, h:i A') ?? '-' }}. Read-only history.</p>
+                    @else
+                        <p style="margin-top:14px"><strong>Verification rule:</strong> Review the committee reference, selected quotation and signed supporting PDF before choosing an action.</p>
+                        <form method="POST" action="{{ route('bendahari.approvals.jksh.verify', $procurementRequest) }}" onsubmit="return confirm('Verify the official JKSH B record? This does not approve an LO.')" style="margin-top:16px">
+                            @csrf
+                            <button type="submit" class="decision-button approve-button">Verify JKSH B Decision</button>
+                        </form>
+                        <form method="POST" action="{{ route('bendahari.approvals.jksh.return', $procurementRequest) }}" style="margin-top:22px">
+                            @csrf
+                            <label for="jkshCorrectionReason" class="modal-label">Return to Urus Setia for correction</label>
+                            <textarea id="jkshCorrectionReason" name="verification_remarks" class="modal-textarea" minlength="5" maxlength="5000" required placeholder="Describe the discrepancy in the JKSH B record or evidence...">{{ old('verification_remarks') }}</textarea>
+                            <button type="submit" class="decision-button return-button" onclick="return confirm('Return this JKSH B record to Urus Setia for correction?')">Return for Correction</button>
+                        </form>
+                    @endif
+                </div>
+            </section>
+        @endif
+
         {{-- DECISION --}}
 
+        @if (!$jkshBMode)
         <section class="review-card decision-card">
 
             <div class="card-header">
@@ -1689,7 +2046,13 @@
 
                     @else
 
-                        Select a vendor quotation before approving the request.
+                        @if ($hasLockedPtjProposal)
+                            PTJ's proposed vendor is shown for review only.
+                            KJ can approve, reject, or return the request for correction,
+                            but cannot change the proposed quotation.
+                        @else
+                            Select a quotation to approve this earlier request.
+                        @endif
 
                     @endif
 
@@ -1770,9 +2133,21 @@
 
                         @else
 
-                            Approving this request will use the selected
-                            quotation as the confirmed procurement amount
-                            and forward the request to Bendahari.
+                            @if ($hasLockedPtjProposal)
+                                
+                            Approving this request confirms the PTJ-proposed quotation for departmental RQ approval.
+
+                            For procurement up to RM20,000, the request can proceed to Finance Officer LO generation.
+
+                            For procurement above RM20,000, additional higher-value authorization is required before LO generation.
+
+                            To request a different vendor, return the request to PTJ for correction.
+
+                            @else
+                                Approving this request will use the selected
+                                quotation as the confirmed procurement amount
+                                and forward the request to Bendahari.
+                            @endif
 
                         @endif
 
@@ -1878,7 +2253,7 @@
 
                             {{ $isBendahari
                                 ? 'Approve Request'
-                                : 'Approve Selected'
+                                : ($hasLockedPtjProposal ? 'Approve PTJ Proposal' : 'Approve Selected')
                             }}
 
                         </button>
@@ -1890,6 +2265,7 @@
             </div>
 
         </section>
+        @endif
 
 
     </div>
@@ -1916,7 +2292,13 @@
 
                 <div class="card-description">
 
-                    @if ($historyMode)
+                    @if ($jkshBMode && $isBendahari && $jkshBDecision)
+
+                        Review all submitted quotations. For a verified Approved decision,
+                        the highlighted quotation is the final JKSH B-approved selection,
+                        which may differ from KJ's earlier selection.
+
+                    @elseif ($historyMode)
 
                         Quotations submitted for this procurement request.
 
@@ -1927,7 +2309,13 @@
 
                     @else
 
-                        Review the quotations and select one vendor before approval.
+                        @if ($hasLockedPtjProposal)
+                            The PTJ-proposed quotation is marked read-only.
+                            Compare all quotations and Gemini's advisory recommendation.
+                            If the proposal is unsuitable, return the request for correction.
+                        @else
+                            Review all quotations and select one for this earlier request.
+                        @endif
 
                     @endif
 
@@ -1992,6 +2380,19 @@
                                 (int) $aiRecommendation->recommended_quotation_id
                                     === (int) $quotation->quotation_id;
 
+                            $isPtjProposed =
+                                !$isBendahari
+                                && $procurementRequest->proposed_quotation_id !== null
+                                && (int) $procurementRequest->proposed_quotation_id
+                                    === (int) $quotation->quotation_id;
+
+                            $isKjDefaultSelected =
+                                !$historyMode
+                                && !$isBendahari
+                                && $kjDefaultQuotationId !== null
+                                && (int) $kjDefaultQuotationId
+                                    === (int) $quotation->quotation_id;
+
                         @endphp
 
 
@@ -1999,8 +2400,9 @@
                             id="quotation-card-{{ $quotation->quotation_id }}"
                             class="
                                 quotation-card
-                                {{ $isSelected ? 'selected' : '' }}
+                                {{ ($isBendahari || $historyMode) ? ($isSelected ? 'selected' : '') : ($isKjDefaultSelected ? 'selected' : '') }}
                                 {{ $isAiRecommended ? 'ai-recommended' : '' }}
+                                {{ $isPtjProposed ? 'ptj-proposed' : '' }}
                             "
                         >
 
@@ -2019,14 +2421,11 @@
                                         value="{{ $quotation->quotation_id }}"
                                         class="quotation-radio"
                                         id="quotation-{{ $quotation->quotation_id }}"
-                                        {{ old('selected_quotation_id')
-                                            == $quotation->quotation_id
-                                                ? 'checked'
-                                                : ''
-                                        }}
-                                        onchange="selectQuotation(
-                                            {{ $quotation->quotation_id }}
-                                        )"
+                                        {{ $isKjDefaultSelected ? 'checked' : '' }}
+                                        {{ $hasLockedPtjProposal ? 'disabled' : '' }}
+                                        @if (!$hasLockedPtjProposal)
+                                            onchange="selectQuotation({{ $quotation->quotation_id }})"
+                                        @endif
                                     >
 
                                 </div>
@@ -2183,6 +2582,77 @@
 
                             </div>
 
+                            {{-- KJ document review: only show links to authorized KJ users.
+                                 Bendahari uses this shared view but is not authorized
+                                 by SupportingDocumentController for these private files. --}}
+                            @if (!$isBendahari)
+                                @php
+                                    $supplierDocuments = [
+                                        'ssm_certificate' => [
+                                            'label' => 'SSM Registration Certificate',
+                                            'path' => $quotation->ssm_certificate_path,
+                                        ],
+                                        'mof_certificate' => [
+                                            'label' => 'MOF Registration Certificate',
+                                            'path' => $quotation->mof_certificate_path,
+                                        ],
+                                        'bank_statement' => [
+                                            'label' => 'Recent Bank Statement',
+                                            'path' => $quotation->bank_statement_path,
+                                        ],
+                                    ];
+                                    $uploadedDocumentCount = collect($supplierDocuments)
+                                        ->filter(fn ($item) => filled($item['path']))
+                                        ->count();
+                                @endphp
+
+                                @if ($kjRoute === 'higher' || $uploadedDocumentCount > 0)
+                                    <div class="kj-documents-panel">
+                                        <div class="kj-documents-heading">
+                                            Supplier Supporting Documents
+                                        </div>
+                                        <div class="kj-documents-summary">
+                                            {{ $uploadedDocumentCount }} of 3 PDF paths recorded.
+                                            Review each available document before making the KJ decision.
+                                        </div>
+
+                                        @foreach ($supplierDocuments as $documentType => $documentInfo)
+                                            <div class="kj-document-row">
+                                                <span class="kj-document-label">
+                                                    {{ $documentInfo['label'] }}
+                                                </span>
+
+                                                @if (filled($documentInfo['path']))
+                                                    <a
+                                                        href="{{ route('procurement.supporting-document.show', [
+                                                            'vendorQuotation' => $quotation->quotation_id,
+                                                            'document' => $documentType,
+                                                        ]) }}"
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        class="kj-document-link"
+                                                        aria-label="View {{ $documentInfo['label'] }} for {{ $quotation->vendor?->company_name ?? 'vendor' }}"
+                                                    >
+                                                        View PDF
+                                                    </a>
+                                                @else
+                                                    <span class="kj-document-missing">Missing</span>
+                                                @endif
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                @endif
+                            @endif
+
+                            @if ($isPtjProposed)
+
+                                <div class="ptj-proposed-badge">
+                                    PTJ Proposed Vendor
+                                </div>
+
+                            @endif
+
+
                             @if ($isAiRecommended)
 
                                 <div class="ai-recommended-label">
@@ -2196,10 +2666,16 @@
 
                                 <div class="selected-label">
 
-                                    {{ $isBendahari
-                                        ? 'Selected & Approved by KJ'
-                                        : 'Selected Quotation'
-                                    }}
+                                    @if ($jkshBMode && $jkshBDecision)
+                                        {{ $jkshBDecision->committee_decision === 'Approved'
+                                            && $jkshBDecision->verification_status === 'Verified'
+                                            ? 'Final Selection — Approved by JKSH B'
+                                            : 'KJ-Selected Quotation' }}
+                                    @elseif ($isBendahari)
+                                        Selected & Approved by KJ
+                                    @else
+                                        Selected Quotation
+                                    @endif
 
                                 </div>
 
@@ -2598,9 +3074,17 @@
                             <div class="ai-advisory-note">
 
                                 This recommendation is advisory only.
-                                The Ketua Jabatan remains responsible for
-                                reviewing all quotation information and making
-                                the final procurement decision.
+                                @if ($jkshBMode && $isBendahari)
+                                    KJ reviews the departmental proposal; JKSH B makes
+                                    the official committee decision for this higher-value
+                                    request. AI does not approve or select the vendor.
+                                @elseif ($isBendahari)
+                                    The designated approving officer makes the procurement
+                                    decision; AI does not authorize a request.
+                                @else
+                                    Ketua Jabatan is responsible for the departmental
+                                    procurement approval decision. AI does not approve the request.
+                                @endif
 
                             </div>
 
@@ -2744,6 +3228,7 @@
 
             @if (
                 $historyMode
+                && !$jkshBMode
                 &&
                 !empty($approvalRecord->remarks)
                 &&
@@ -2834,7 +3319,7 @@
 
 
 
-@if (!$historyMode)
+@if (!$historyMode && !$jkshBMode)
 
     </form>
 
@@ -2846,7 +3331,7 @@
      MODALS
 ========================================================= --}}
 
-@if (!$historyMode)
+@if (!$historyMode && !$jkshBMode)
 
 
     {{-- REJECT MODAL --}}
@@ -3027,7 +3512,7 @@
 
 @section('page-script')
 
-@if (!$historyMode)
+@if (!$historyMode && !$jkshBMode)
 
 <script>
 
@@ -3065,10 +3550,11 @@
 
         if (!isBendahari) {
 
-            const selectedQuotation =
-                document.querySelector(
-                    'input[name="selected_quotation_id"]:checked'
-                );
+            const proposalLocked = @json($hasLockedPtjProposal);
+
+            const selectedQuotation = proposalLocked
+                ? document.querySelector('input[type="hidden"][name="selected_quotation_id"]')
+                : document.querySelector('input[type="radio"][name="selected_quotation_id"]:checked');
 
 
             if (!selectedQuotation) {
@@ -3085,7 +3571,9 @@
 
 
             return confirm(
-                'Approve this procurement request using the selected vendor quotation?'
+                proposalLocked
+                    ? 'Approve the PTJ-proposed quotation for departmental RQ approval?'
+                    : 'Approve this procurement request using the selected vendor quotation?'
             );
 
         }

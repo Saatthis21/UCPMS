@@ -2617,6 +2617,11 @@ class ReportController extends Controller
             'Pending_KJ' => 'Pending KJ Approval',
             'Pending_Edit' => 'Amendment Required',
             'Approved_KJ' => 'Pending Bendahari Approval',
+            'Pending_JKSH_Verification' => 'JKSH B Pending Bendahari Verification',
+            'Pending_JKSH_Correction' => 'JKSH B Returned for Correction',
+            'Approved_JKSH' => 'JKSH B Verified — LO Pending',
+            'Rejected_JKSH' => 'Rejected by JKSH B',
+            'Deferred_JKSH' => 'Deferred by JKSH B',
             'Rejected_KJ' => 'Rejected by KJ',
             'Approved_Bendahari' => 'Approved by Bendahari',
             'Rejected_Bendahari' => 'Rejected by Bendahari',
@@ -2642,6 +2647,7 @@ class ReportController extends Controller
             'ptj' => 'PTJ Administrative Staff',
             'kj' => 'Ketua Jabatan (KJ)',
             'bendahari' => 'Bendahari',
+            'urus_setia' => 'Urus Setia Perolehan',
             'admin' => 'System Administrator',
         ];
     }

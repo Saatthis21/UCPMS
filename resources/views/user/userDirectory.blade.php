@@ -272,6 +272,16 @@
         color: #19843a;
     }
 
+    .role-verifier {
+        background: #e5f7f5;
+        color: #087f8c;
+    }
+
+    .role-finance-officer {
+        background: #e9f5ec;
+        color: #247a45;
+    }
+
     .role-admin {
         background: #f1e9ff;
         color: #6d28d9;
@@ -687,21 +697,27 @@
                         PTJ Staff
                     </option>
 
+                    <option value="verifier" @selected(request('role') === 'verifier')>
+                        PTJ Verifier
+                    </option>
+
                     <option value="kj" @selected(request('role') === 'kj')>
                         Ketua Jabatan
                     </option>
 
-                    <option
-                        value="bendahari"
-                        @selected(request('role') === 'bendahari')
-                    >
+                    <option value="finance_officer" @selected(request('role') === 'finance_officer')>
+                        Finance Officer
+                    </option>
+
+                    <option value="urus_setia" @selected(request('role') === 'urus_setia')>
+                        Urus Setia Perolehan
+                    </option>
+
+                    <option value="bendahari" @selected(request('role') === 'bendahari')>
                         Bendahari
                     </option>
 
-                    <option
-                        value="admin"
-                        @selected(request('role') === 'admin')
-                    >
+                    <option value="admin" @selected(request('role') === 'admin')>
                         System Administrator
                     </option>
 
@@ -854,25 +870,33 @@
 
                         @foreach ($users as $directoryUser)
 
-                            @php
+                            
+                        @php
 
-                                $roleClass = match ($directoryUser->role) {
-                                    'ptj' => 'role-ptj',
-                                    'kj' => 'role-kj',
-                                    'bendahari' => 'role-bendahari',
-                                    'admin' => 'role-admin',
-                                    default => '',
-                                };
+                            $roleClass = match ($directoryUser->role) {
+                                'ptj' => 'role-ptj',
+                                'verifier' => 'role-verifier',
+                                'kj' => 'role-kj',
+                                'finance_officer' => 'role-finance-officer',
+            'urus_setia' => 'role-finance-officer',
+                                'bendahari' => 'role-bendahari',
+                                'admin' => 'role-admin',
+                                default => '',
+                            };
 
-                                $roleName = match ($directoryUser->role) {
-                                    'ptj' => 'PTJ Staff',
-                                    'kj' => 'KJ',
-                                    'bendahari' => 'Bendahari',
-                                    'admin' => 'Administrator',
-                                    default => ucfirst($directoryUser->role),
-                                };
+                            $roleName = match ($directoryUser->role) {
+                                'ptj' => 'PTJ Staff',
+                                'verifier' => 'PTJ Verifier',
+                                'kj' => 'KJ',
+                                'finance_officer' => 'Finance Officer',
+            'urus_setia' => 'Urus Setia Perolehan',
+                                'bendahari' => 'Bendahari',
+                                'admin' => 'Administrator',
+                                default => ucfirst($directoryUser->role),
+                            };
 
-                            @endphp
+                        @endphp
+
 
 
                             <tr>
@@ -919,7 +943,7 @@
                                     @if (
                                         in_array(
                                             $directoryUser->role,
-                                            ['ptj', 'kj'],
+                                            ['ptj', 'kj', 'verifier'],
                                             true
                                         )
                                     )
@@ -1195,8 +1219,20 @@
                                 PTJ Administrative Staff
                             </option>
 
+                            <option value="verifier">
+                                PTJ Verifier
+                            </option>
+
                             <option value="kj">
                                 Ketua Jabatan (KJ)
+                            </option>
+
+                            <option value="finance_officer">
+                                Finance Officer
+                            </option>
+
+                            <option value="urus_setia">
+                                Urus Setia Perolehan
                             </option>
 
                             <option value="bendahari">
@@ -1241,7 +1277,7 @@
                             id="departmentNote"
                             class="modal-note"
                         >
-                            PTJ Department is required for PTJ and KJ users.
+                            PTJ Department is required for PTJ, KJ and Verifier users.
                         </div>
 
                     </div>
@@ -1315,13 +1351,14 @@ document.addEventListener('DOMContentLoaded', function () {
         @json(url('/admin/users'));
 
 
+    
     function updateDepartmentState() {
 
-        const requiresPtj =
-            role.value === 'ptj'
-            ||
-            role.value === 'kj';
-
+        const requiresPtj = [
+            'ptj',
+            'kj',
+            'verifier'
+        ].includes(role.value);
 
         if (requiresPtj) {
 
@@ -1329,7 +1366,7 @@ document.addEventListener('DOMContentLoaded', function () {
             ptj.required = true;
 
             departmentNote.textContent =
-                'PTJ Department is required for PTJ and KJ users.';
+                'PTJ Department is required for PTJ, KJ and Verifier users.';
 
         } else {
 
@@ -1339,9 +1376,10 @@ document.addEventListener('DOMContentLoaded', function () {
             ptj.required = false;
 
             departmentNote.textContent =
-                'PTJ Department is not applicable for Bendahari users.';
+                'PTJ Department is not applicable for Finance Officer, Urus Setia or Bendahari users.';
         }
     }
+
 
 
     document
@@ -1379,6 +1417,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     selectedRole === 'ptj'
                     ||
                     selectedRole === 'kj'
+                    ||
+                    selectedRole === 'verifier'
                 ) {
 
                     ptj.value =

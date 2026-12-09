@@ -732,7 +732,7 @@
         </div>
 
         <div class="treasury-subtext">
-            Requests awaiting final Bendahari review
+            Official JKSH B decisions awaiting Bendahari verification
         </div>
 
     </div>
@@ -747,7 +747,7 @@
             </svg>
         </div>
 
-        <div class="treasury-label">Approved This Month</div>
+        <div class="treasury-label">Verified JKSH B This Month</div>
 
         <div class="treasury-value green">
             {{ number_format($approvedThisMonth) }}
@@ -776,7 +776,7 @@
             </div>
 
             <div>
-                <div class="treasury-action-title">Review Pending Approvals</div>
+                <div class="treasury-action-title">Verify JKSH B Decisions</div>
                 <div class="treasury-action-description">Open and process pending requests</div>
             </div>
 
@@ -795,7 +795,7 @@
 
         <div class="treasury-panel-title">
             Treasury Review Queue
-            (Status: Approved_KJ)
+            (Status: Pending_JKSH_Verification)
         </div>
 
         <a

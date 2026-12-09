@@ -90,14 +90,19 @@ class EvaluateQuotationJob implements ShouldQueue
         | 2. Workflow Safety Check
         |--------------------------------------------------------------------------
         |
-        | AI evaluation belongs to the Pending_KJ stage.
+        | AI evaluation can run during Draft, correction and approval preparation.
         |
         | If the request has already moved to another workflow state,
         | do not run an old/stale AI evaluation.
         |
         */
 
-        if ($procurementRequest->request_status !== 'Pending_KJ') {
+        if (!in_array($procurementRequest->request_status, [
+            'Draft',
+            'Pending_Verifier_Edit',
+            'Pending_Verifier',
+            'Pending_KJ',
+        ], true)) {
             return;
         }
 

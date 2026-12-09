@@ -11,22 +11,22 @@
 
     $pageTitle =
         $isBendahari
-            ? 'Pending Bendahari Approvals'
+            ? 'Pending JKSH B Verification'
             : 'Pending KJ Approvals';
 
     $pageDescription =
         $isBendahari
-            ? 'Review procurement requests approved by KJ and awaiting final Bendahari decision.'
+            ? 'Verify JKSH B committee decisions recorded by Urus Setia Perolehan. Return inaccurate records for correction.'
             : 'Review procurement requests currently awaiting KJ decision.';
 
     $queueLabel =
         $isBendahari
-            ? 'Bendahari Review Queue'
+            ? 'JKSH B Verification Queue'
             : 'KJ Review Queue';
 
     $queueStatus =
         $isBendahari
-            ? 'Pending Bendahari Approval'
+            ? 'Pending JKSH B Verification'
             : 'Pending KJ Approval';
             
     $reviewRoute =
@@ -793,7 +793,7 @@
             <div class="queue-description">
 
                 {{ $isBendahari
-                    ? 'Requests approved by KJ from all PTJ departments and awaiting final Bendahari review.'
+                    ? 'Official JKSH B decision records awaiting independent Bendahari verification.'
                     : 'Requests submitted by PTJ staff from your assigned department.' }}
 
             </div>

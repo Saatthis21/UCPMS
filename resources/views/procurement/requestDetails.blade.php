@@ -281,7 +281,7 @@
         display: grid;
 
         grid-template-columns:
-            repeat(6, minmax(0, 1fr));
+            repeat(7, minmax(0, 1fr));
 
         position: relative;
     }
@@ -292,8 +292,8 @@
         position: absolute;
 
         top: 15px;
-        left: 8.3%;
-        right: 8.3%;
+        left: 7.14%;
+        right: 7.14%;
 
         height: 2px;
 
@@ -690,6 +690,45 @@
     }
 
     /* =========================================================
+       HIGHER-VALUE SUPPLIER DOCUMENTS (PRIVATE PDF LINKS)
+    ========================================================= */
+
+    .supporting-documents-panel {
+        margin-top: 12px;
+        padding: 11px;
+        border: 1px solid rgba(23, 105, 232, 0.20);
+        border-radius: 9px;
+        background: rgba(23, 105, 232, 0.035);
+    }
+
+    .supporting-documents-heading {
+        margin-bottom: 9px;
+        color: var(--navy);
+        font-size: 11px;
+        font-weight: 750;
+    }
+
+    .supporting-document-link {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 9px;
+        margin-top: 6px;
+        border: 1px solid #d7e4f5;
+        border-radius: 7px;
+        background: #fff;
+        color: var(--primary);
+        font-size: 10px;
+        font-weight: 700;
+    }
+
+    .supporting-document-link:hover {
+        background: var(--primary-soft);
+        color: var(--primary);
+    }
+
+    /* =========================================================
        NOTICE
     ========================================================= */
 
@@ -833,6 +872,16 @@
             'class' => 'status-neutral',
         ],
 
+        'Pending_Verifier' => [
+            'label' => 'Pending PTJ Verification',
+            'class' => 'status-warning',
+        ],
+
+        'Pending_Verifier_Edit' => [
+            'label' => 'Returned by PTJ Verifier',
+            'class' => 'status-primary',
+        ],
+
         'Pending_KJ' => [
             'label' => 'Pending KJ Approval',
             'class' => 'status-warning',
@@ -844,8 +893,29 @@
         ],
 
         'Approved_KJ' => [
-            'label' => 'Pending Bendahari Approval',
+            'label' => 'KJ Approved — Awaiting LO Preparation',
             'class' => 'status-primary',
+        ],
+
+        'Pending_JKSH_Verification' => [
+            'label' => 'JKSH B — Awaiting Bendahari Verification',
+            'class' => 'status-warning',
+        ],
+        'Pending_JKSH_Correction' => [
+            'label' => 'JKSH B — Urus Setia Correction',
+            'class' => 'status-warning',
+        ],
+        'Approved_JKSH' => [
+            'label' => 'JKSH B Verified — LO Authorization Pending',
+            'class' => 'status-success',
+        ],
+        'Rejected_JKSH' => [
+            'label' => 'Rejected by JKSH B',
+            'class' => 'status-danger',
+        ],
+        'Deferred_JKSH' => [
+            'label' => 'Deferred by JKSH B',
+            'class' => 'status-warning',
         ],
 
         'Rejected_KJ' => [
@@ -886,6 +956,20 @@
             'label' => $procurementRequest->request_status,
             'class' => 'status-neutral',
         ];
+    $routingCategory = \App\Services\ProcurementValueClassifier::category(
+        $procurementRequest->estimated_amount,
+        $procurementRequest->approved_amount ?? $procurementRequest->proposedQuotation?->total_amount
+    );
+    if ($procurementRequest->request_status === 'Approved_KJ') {
+        $displayStatus = [
+            'label' => $routingCategory === 'higher'
+                ? 'KJ Approved — Awaiting JKSH B Record'
+                : ($procurementRequest->localOrder?->lo_status === 'Draft'
+                    ? 'Draft LO — Pending KJ LO Approval'
+                    : 'KJ Approved — Awaiting LO Preparation'),
+            'class' => 'status-primary',
+        ];
+    }
 
 
     /*
@@ -911,37 +995,35 @@
     */
 
     $progressLevel = match ($procurementRequest->request_status) {
-
-        'Draft',
-        'Pending_Edit' => 1,
-
-        'Pending_KJ',
-        'Rejected_KJ' => 2,
-
-        'Approved_KJ',
-        'Rejected_Bendahari' => 3,
-
-        'Approved_Bendahari' => 4,
-
-        'LO_Generated' => 5,
-
-        'Delivery_Received',
-        'Completed' => 7,
-
+        'Draft' => 1,
+        'Pending_Verifier', 'Pending_Verifier_Edit' => 2,
+        'Pending_KJ', 'Pending_Edit', 'Rejected_KJ' => 3,
+        'Approved_KJ', 'Pending_JKSH_Verification', 'Pending_JKSH_Correction',
+        'Approved_JKSH', 'Rejected_JKSH', 'Deferred_JKSH',
+        'Rejected_Bendahari' => 4,
+        'Approved_Bendahari' => 5, // Legacy pre-JKSH status, display only.
+        'LO_Generated' => 6,
+        'Delivery_Received' => 7,
+        'Completed' => 8, // All seven workflow steps are complete.
         default => 1,
     };
 
-
+    // Display-only workflow. Value classification still uses the existing
+    // higher of estimated and approved quotation amounts.
     $progressSteps = [
-
         1 => 'Submitted',
-        2 => 'KJ Approval',
-        3 => 'Bendahari',
-        4 => 'Approved',
-        5 => 'Local Order',
-        6 => 'Delivery',
-
+        2 => 'PTJ Verification',
+        3 => 'KJ Approval',
+        4 => $routingCategory === 'higher' ? 'JKSH B' : 'LO Preparation',
+        5 => $routingCategory === 'higher' ? 'Bendahari LO' : 'KJ LO Approval',
+        6 => 'Local Order',
+        7 => 'Delivery',
     ];
+
+    if ($procurementRequest->localOrder?->lo_status === 'Draft'
+        && in_array($procurementRequest->request_status, ['Approved_KJ', 'Approved_JKSH'], true)) {
+        $progressLevel = 5;
+    }
 
 @endphp
 
@@ -1052,17 +1134,70 @@
      STATUS NOTICE
 ========================================================= --}}
 
-@if ($procurementRequest->request_status === 'Pending_KJ')
+@php
+    $routingQuotationAmount = $procurementRequest->approved_amount
+        ?? $procurementRequest->proposedQuotation?->total_amount;
+    $routingCategory = \App\Services\ProcurementValueClassifier::category(
+        $procurementRequest->estimated_amount,
+        $routingQuotationAmount
+    );
+@endphp
+
+@if ($procurementRequest->request_status === 'Pending_Verifier')
 
     <div class="status-notice warning">
-        This request has been submitted and is currently waiting for KJ approval.
+        This request is awaiting review by the assigned PTJ Verifier before it can be sent to KJ.
+    </div>
+
+@elseif ($procurementRequest->request_status === 'Pending_Verifier_Edit')
+
+    <div class="status-notice info">
+        The PTJ Verifier returned this request for corrections. Update and resubmit it for verification.
+    </div>
+
+@elseif ($procurementRequest->request_status === 'Pending_KJ')
+
+    <div class="status-notice warning">
+        This request is currently waiting for KJ departmental RQ approval.
+        @if ($routingCategory === 'higher')
+            It will require additional higher-value procurement authorization before LO issuance.
+        @endif
         Procurement information cannot be modified while it is under review.
     </div>
 
 @elseif ($procurementRequest->request_status === 'Approved_KJ')
 
     <div class="status-notice info">
-        This request has been approved by KJ and is waiting for Bendahari approval.
+        @if ($routingCategory === 'higher')
+            KJ approved the departmental RQ. Urus Setia Perolehan may now record the official
+            JKSH B decision. LO issuance remains restricted under the existing LO workflow.
+        @else
+            KJ has approved this RQ. The Finance Officer can prepare the draft LO,
+            which requires separate KJ LO approval.
+        @endif
+    </div>
+
+@elseif (in_array($procurementRequest->request_status, [
+    'Pending_JKSH_Verification', 'Pending_JKSH_Correction',
+    'Approved_JKSH', 'Rejected_JKSH', 'Deferred_JKSH',
+], true))
+
+    <div class="status-notice info">
+        @if ($procurementRequest->request_status === 'Pending_JKSH_Verification')
+            The official JKSH B decision has been recorded and is awaiting independent
+            Bendahari verification. Local Order preparation is still blocked.
+        @elseif ($procurementRequest->request_status === 'Pending_JKSH_Correction')
+            Bendahari returned the JKSH B decision record to Urus Setia Perolehan
+            for correction. The procurement request details remain locked.
+        @elseif ($procurementRequest->request_status === 'Approved_JKSH')
+            The approved JKSH B decision was verified by Bendahari.
+            The Finance Officer may prepare the Draft LO. Separate Bendahari LO authorization is required before issue.
+        @elseif ($procurementRequest->request_status === 'Rejected_JKSH')
+            JKSH B rejected this request and Bendahari verified the official record.
+        @else
+            JKSH B deferred this request. The decision was verified by Bendahari;
+            no Local Order is authorized.
+        @endif
     </div>
 
 @elseif ($procurementRequest->request_status === 'Pending_Edit')
@@ -1698,6 +1833,51 @@
 
                         </a>
 
+                        {{-- Uploaded supplier documents are private; never link to Storage::url(). --}}
+                        @php
+                            $supplierDocuments = [
+                                'ssm_certificate' => [
+                                    'label' => 'SSM Registration Certificate',
+                                    'path' => $quotation->ssm_certificate_path,
+                                ],
+                                'mof_certificate' => [
+                                    'label' => 'MOF Registration Certificate',
+                                    'path' => $quotation->mof_certificate_path,
+                                ],
+                                'bank_statement' => [
+                                    'label' => 'Recent Bank Statement',
+                                    'path' => $quotation->bank_statement_path,
+                                ],
+                            ];
+                            $hasSupplierDocuments = collect($supplierDocuments)
+                                ->contains(fn ($item) => !empty($item['path']));
+                        @endphp
+
+                        @if ($hasSupplierDocuments)
+                            <div class="supporting-documents-panel">
+                                <div class="supporting-documents-heading">
+                                    Supplier Supporting Documents
+                                </div>
+
+                                @foreach ($supplierDocuments as $documentType => $documentInfo)
+                                    @if (!empty($documentInfo['path']))
+                                        <a
+                                            href="{{ route('procurement.supporting-document.show', [
+                                                'vendorQuotation' => $quotation->quotation_id,
+                                                'document' => $documentType,
+                                            ]) }}"
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            class="supporting-document-link"
+                                        >
+                                            <span>{{ $documentInfo['label'] }}</span>
+                                            <span aria-hidden="true">View PDF</span>
+                                        </a>
+                                    @endif
+                                @endforeach
+                            </div>
+                        @endif
+
                     </div>
 
                 </div>
@@ -1720,7 +1900,19 @@
     $deliveryOrder = $localOrder?->deliveryOrder;
 @endphp
 
-@if ($localOrder)
+{{-- Only display the Local Order details to PTJ once the responsible
+     LO authority (KJ for lower-value, Bendahari for higher-value)
+     has approved issuance. A Draft LO may exist in the database,
+     but PTJ must not see it as an issued Local Order. --}}
+@if (
+    $localOrder
+    && in_array($localOrder->lo_status, ['Generated', 'Delivered', 'Closed'], true)
+    && in_array(
+        $procurementRequest->request_status,
+        ['LO_Generated', 'Delivered', 'Delivery_Received', 'Completed'],
+        true
+    )
+)
 
 <div class="detail-card">
 
@@ -1808,10 +2000,14 @@
 
         <div class="doc-button-row">
 
-            <a href="{{ route('ptj.orders.local-order', $localOrder->local_order_id) }}"
-               target="_blank" rel="noopener" class="pdf-button">
-                View Local Order PDF
-            </a>
+            @if(in_array($localOrder->lo_status, ['Generated', 'Delivered', 'Closed'], true))
+                <a href="{{ route('ptj.orders.local-order', $localOrder->local_order_id) }}"
+                   target="_blank" rel="noopener" class="pdf-button">
+                    View Local Order PDF
+                </a>
+            @else
+                <span class="detail-description">Draft LO is awaiting authorization and is not available for PTJ download.</span>
+            @endif
 
             @if ($deliveryOrder)
 

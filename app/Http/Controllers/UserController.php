@@ -14,6 +14,7 @@ use Illuminate\Validation\Rules\Password;
 use Illuminate\View\View;
 use Illuminate\Http\JsonResponse;
 
+
 class UserController extends Controller
 {
 
@@ -211,7 +212,10 @@ class UserController extends Controller
         if (in_array($role, [
             'ptj',
             'kj',
+            'verifier',
             'bendahari',
+            'finance_officer',
+            'urus_setia',
             'admin',
         ], true)) {
 
@@ -325,30 +329,23 @@ class UserController extends Controller
                         'ptj',
                         'kj',
                         'bendahari',
+                        'verifier',
+                        'finance_officer',
+                        'urus_setia',
                     ]),
                 ],
 
                 'ptj_id' => [
                     Rule::requiredIf(
-                        fn () => in_array(
-                            $request->role,
-                            ['ptj', 'kj'],
+                        in_array(
+                            $request->input('role'),
+                            ['ptj', 'kj', 'verifier'],
                             true
                         )
                     ),
-
                     'nullable',
-
-                    Rule::exists(
-                        'ptj_departments',
-                        'ptj_id'
-                    )->where(
-                        fn ($query) =>
-                            $query->where(
-                                'is_active',
-                                true
-                            )
-                    ),
+                    'integer',
+                    Rule::exists('ptj_departments', 'ptj_id'),
                 ],
 
                 'password' => [
@@ -367,8 +364,8 @@ class UserController extends Controller
                 'email.unique' =>
                     'This email address is already registered in UCPMS.',
 
-                'ptj_id.required' =>
-                    'PTJ Department is required for PTJ and KJ users.',
+               'ptj_id.required' =>
+                     'PTJ Department is required for PTJ, KJ, and Verifier users.',
 
                 'ptj_id.exists' =>
                     'Please select a valid active PTJ Department.',
@@ -381,12 +378,19 @@ class UserController extends Controller
 
         /*
         |--------------------------------------------------------------------------
-        | Bendahari Does Not Have PTJ Mapping
+        | PTJ Department Assignment Based on Role
         |--------------------------------------------------------------------------
+        |
+        | PTJ, KJ and Verifier belong to a PTJ department.
+        | Bendahari and Finance Officer do not have PTJ mapping.
+        |
         */
 
-        if ($validated['role'] === 'bendahari') {
-
+        if (in_array(
+            $validated['role'],
+            ['bendahari', 'finance_officer', 'urus_setia'],
+            true
+        )) {
             $validated['ptj_id'] = null;
         }
 
@@ -516,7 +520,10 @@ class UserController extends Controller
                     Rule::in([
                         'ptj',
                         'kj',
+                        'verifier',
                         'bendahari',
+                        'finance_officer',
+                        'urus_setia',
                     ]),
                 ],
 
@@ -524,7 +531,7 @@ class UserController extends Controller
                     Rule::requiredIf(
                         fn () => in_array(
                             $request->role,
-                            ['ptj', 'kj'],
+                            ['ptj', 'kj', 'verifier'],
                             true
                         )
                     ),
@@ -545,7 +552,7 @@ class UserController extends Controller
             ],
             [
                 'ptj_id.required' =>
-                    'PTJ Department is required for PTJ and KJ users.',
+                     'PTJ Department is required for PTJ, KJ, and Verifier users.',
 
                 'ptj_id.exists' =>
                     'Please select a valid active PTJ Department.',
@@ -555,12 +562,18 @@ class UserController extends Controller
 
         /*
         |--------------------------------------------------------------------------
-        | Bendahari Does Not Have PTJ Mapping
+        | PTJ Department Assignment Based on Role
         |--------------------------------------------------------------------------
+        |
+        | Finance Officer and Bendahari are not assigned to a PTJ.
+        |
         */
 
-        if ($validated['role'] === 'bendahari') {
-
+        if (in_array(
+            $validated['role'],
+            ['bendahari', 'finance_officer', 'urus_setia'],
+            true
+        )) {
             $validated['ptj_id'] = null;
         }
 

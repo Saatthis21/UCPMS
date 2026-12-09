@@ -5,13 +5,20 @@ namespace App\Http\Controllers;
 use App\Models\AuditLog;
 use App\Models\LocalOrder;
 use App\Models\ProcurementRequest;
+use App\Models\PtjBudget;
 use App\Models\DeliveryOrder;
-use Barryvdh\DomPDF\Facade\Pdf;
+use App\Services\ProcurementValueClassifier;
+use App\Services\HigherValueLocalOrder;
+use App\Services\LocalOrderDocument;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\View\View;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -49,10 +56,8 @@ class ExecutionController extends Controller
         $baseQuery = ProcurementRequest::query()
             ->where('ptj_id', $user->ptj_id)
             ->whereIn('request_status', [
-                'Approved_Bendahari',
                 'LO_Generated',
             ]);
-
 
         /*
         |--------------------------------------------------------------------------
@@ -197,712 +202,434 @@ class ExecutionController extends Controller
     }
 
 
-    /**
-     * B1: Display the pre-filled Draft Local Order.
-     */
-    public function draftLO(ProcurementRequest $procurementRequest): View|RedirectResponse
-    {
-        $user = auth()->user();
+    
+public function draftLO(
+    ProcurementRequest $procurementRequest
+): View|RedirectResponse {
 
-        /*
-        |--------------------------------------------------------------------------
-        | PTJ Ownership Check
-        |--------------------------------------------------------------------------
-        |
-        | Prevent a PTJ staff member from accessing another PTJ's order by
-        | manually changing the procurement request ID in the URL.
-        |
-        */
-        abort_unless(
-            (int) $procurementRequest->ptj_id === (int) $user->ptj_id,
-            403,
-            'You are not authorized to access this order.'
-        );
+    $user = auth()->user();
 
+    abort_unless($user?->role === 'finance_officer', 403);
 
-        /*
-        |--------------------------------------------------------------------------
-        | Load Required Local Order Data
-        |--------------------------------------------------------------------------
-        */
-        $procurementRequest->load([
-            'ptjDepartment',
-            'user',
-            'items',
-            'selectedQuotation.vendor',
-            'localOrder',
-        ]);
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Existing Local Order
-        |--------------------------------------------------------------------------
-        |
-        | If this request already has a generated Local Order, PTJ should
-        | view the existing official LO instead of generating a duplicate.
-        |
-        */
-        if ($procurementRequest->localOrder) {
-            return redirect()->route(
-                'ptj.orders.local-order',
-                $procurementRequest->localOrder
-            );
-        }
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Status Validation
-        |--------------------------------------------------------------------------
-        |
-        | Only requests that successfully received final Bendahari approval
-        | are allowed to enter the Draft LO stage.
-        |
-        */
-        abort_unless(
-            $procurementRequest->request_status === 'Approved_Bendahari',
-            409,
-            'This procurement request is not ready for Local Order generation.'
-        );
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Winning Quotation Validation
-        |--------------------------------------------------------------------------
-        */
-        abort_if(
-            !$procurementRequest->selected_quotation_id
-            || !$procurementRequest->selectedQuotation,
-            409,
-            'The approved winning quotation could not be found.'
-        );
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Ensure Winning Quotation Belongs to This Request
-        |--------------------------------------------------------------------------
-        */
-        abort_unless(
-            (int) $procurementRequest->selectedQuotation->procurement_request_id
-                === (int) $procurementRequest->procurement_request_id,
-            409,
-            'The selected quotation does not belong to this procurement request.'
-        );
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Approved Amount Validation
-        |--------------------------------------------------------------------------
-        */
-        abort_if(
-            $procurementRequest->approved_amount === null,
-            409,
-            'The approved amount is unavailable for this procurement request.'
-        );
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Request Item Validation
-        |--------------------------------------------------------------------------
-        */
-        abort_if(
-            $procurementRequest->items->isEmpty(),
-            409,
-            'No procurement items were found for this request.'
-        );
-
-
-        return view(
-            'execution.draftLO',
-            compact('procurementRequest')
-        );
+    if (
+        $user->ptj_id !== null
+        && (int) $user->ptj_id !== (int) $procurementRequest->ptj_id
+    ) {
+        abort(403, 'You cannot prepare an LO for this department.');
     }
+
+    $procurementRequest->load([
+        'ptjDepartment',
+        'user',
+        'items',
+        'selectedQuotation.vendor',
+        'localOrder',
+    ]);
+
+    $higherValue = HigherValueLocalOrder::eligible($procurementRequest);
+    $lowerValue = $procurementRequest->request_status === 'Approved_KJ'
+        && ProcurementValueClassifier::isLowerValue(
+            $procurementRequest->estimated_amount,
+            $procurementRequest->approved_amount ?? 0
+        );
+    abort_unless($higherValue || $lowerValue, 409,
+        'This request is not eligible for LO preparation.');
+
+    if ($procurementRequest->localOrder) {
+        return redirect()
+            ->route('finance.lo.index')
+            ->with('info', 'A Local Order already exists.');
+    }
+
+    abort_unless(
+        $procurementRequest->selectedQuotation
+        && (int) $procurementRequest
+            ->selectedQuotation
+            ->procurement_request_id
+            === (int) $procurementRequest->procurement_request_id,
+        409,
+        'The approved quotation is invalid.'
+    );
+
+    abort_if(
+        $procurementRequest->items->isEmpty(),
+        409,
+        'No request items were found.'
+    );
+
+    // Reuse the existing LO preparation form.
+    return view(
+        'execution.draftLO',
+        compact('procurementRequest')
+    );
+}
+
 
 
     /**
      * B1: Validate the Draft LO and generate the official Local Order PDF.
      */
-    public function generateLO(
-        Request $request,
-        ProcurementRequest $procurementRequest
-    ): RedirectResponse {
-        $user = auth()->user();
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | PTJ Ownership Check
-        |--------------------------------------------------------------------------
-        */
-        abort_unless(
-            (int) $procurementRequest->ptj_id === (int) $user->ptj_id,
-            403,
-            'You are not authorized to generate a Local Order for this request.'
-        );
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Load Current Database Values
-        |--------------------------------------------------------------------------
-        */
-        $procurementRequest->load([
-            'ptjDepartment',
-            'user',
-            'items',
-            'selectedQuotation.vendor',
-            'localOrder',
-        ]);
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Basic Workflow Validation
-        |--------------------------------------------------------------------------
-        */
-        if ($procurementRequest->request_status !== 'Approved_Bendahari') {
-            return back()->with(
-                'error',
-                'Only procurement requests with final Bendahari approval can generate a Local Order.'
-            );
-        }
-
-
-        if ($procurementRequest->localOrder) {
-            return redirect()
-                ->route(
-                    'ptj.orders.local-order',
-                    $procurementRequest->localOrder
-                )
-                ->with(
-                    'info',
-                    'A Local Order has already been generated for this procurement request.'
-                );
-        }
-
-
-        if (
-            !$procurementRequest->selected_quotation_id
-            || !$procurementRequest->selectedQuotation
-        ) {
-            return back()->with(
-                'error',
-                'The approved winning quotation could not be found.'
-            );
-        }
-
-
-        if (
-            (int) $procurementRequest->selectedQuotation->procurement_request_id
-            !== (int) $procurementRequest->procurement_request_id
-        ) {
-            abort(
-                409,
-                'The selected quotation does not belong to this procurement request.'
-            );
-        }
-
-
-        if ($procurementRequest->approved_amount === null) {
-            return back()->with(
-                'error',
-                'The approved amount is unavailable.'
-            );
-        }
-
-
-        if ($procurementRequest->items->isEmpty()) {
-            return back()->with(
-                'error',
-                'No procurement items were found.'
-            );
-        }
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Validate Editable LO Unit Prices
-        |--------------------------------------------------------------------------
-        |
-        | Item name, description and quantity come from the original request
-        | and are not trusted from the browser.
-        |
-        | PTJ may only correct the unit price when the pre-filled itemized
-        | amount does not match the approved winning quotation amount.
-        |
-        */
-        $validated = $request->validate([
-            'unit_prices' => [
-                'required',
-                'array',
-            ],
-
-            'unit_prices.*' => [
-                'required',
-                'numeric',
-                'min:0',
-                'decimal:0,2',
-            ],
-        ], [
-            'unit_prices.required' =>
-                'Local Order item prices are required.',
-
-            'unit_prices.*.required' =>
-                'Each Local Order item must have a unit price.',
-
-            'unit_prices.*.numeric' =>
-                'Each unit price must be a valid number.',
-
-            'unit_prices.*.min' =>
-                'Unit price cannot be negative.',
-
-            'unit_prices.*.decimal' =>
-                'Unit prices may contain a maximum of two decimal places.',
-        ]);
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Build Final LO Itemization
-        |--------------------------------------------------------------------------
-        |
-        | Monetary calculations are performed using cents to avoid normal
-        | floating-point comparison problems.
-        |
-        */
-        $loItems = [];
-
-        $itemizedTotalCents = 0;
-
-
-        foreach ($procurementRequest->items as $item) {
-
-            if (
-                !array_key_exists(
-                    $item->request_item_id,
-                    $validated['unit_prices']
-                )
-            ) {
-                return back()
-                    ->withInput()
-                    ->with(
-                        'error',
-                        'A unit price is missing for one or more Local Order items.'
-                    );
-            }
-
-
-            $unitPrice = (float)
-                $validated['unit_prices'][$item->request_item_id];
-
-
-            $unitPriceCents = (int) round($unitPrice * 100);
-
-
-            $quantity = (int) $item->quantity;
-
-
-            $lineTotalCents = $unitPriceCents * $quantity;
-
-
-            $itemizedTotalCents += $lineTotalCents;
-
-
-            $loItems[] = [
-                'request_item_id' => $item->request_item_id,
-
-                'item_name' => $item->item_name,
-
-                'item_description' => $item->item_description,
-
-                'quantity' => $quantity,
-
-                'unit_price' => $unitPriceCents / 100,
-
-                'line_total' => $lineTotalCents / 100,
-            ];
-        }
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Approved Amount Validation
-        |--------------------------------------------------------------------------
-        |
-        | Documented UC-500 Alternative Flow A1:
-        |
-        | Itemized total MUST equal the approved amount.
-        |
-        */
-        $approvedAmountCents = (int) round(
-            ((float) $procurementRequest->approved_amount) * 100
-        );
-
-
-        if ($itemizedTotalCents !== $approvedAmountCents) {
-
-            return back()
-                ->withInput()
-                ->withErrors([
-                    'lo_total' =>
-                        'Itemized total must match Approved Amount. '
-                        . 'Current itemized total: RM '
-                        . number_format(
-                            $itemizedTotalCents / 100,
-                            2
-                        )
-                        . '. Approved Amount: RM '
-                        . number_format(
-                            $approvedAmountCents / 100,
-                            2
-                        )
-                        . '.',
-                ]);
-        }
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Generate LO Identification
-        |--------------------------------------------------------------------------
-        |
-        | Phase 1 requires an LO number but does not define its exact format.
-        |
-        | Implementation format:
-        | LO-{YEAR}-{PROCUREMENT REQUEST ID}
-        |
-        | Example:
-        | LO-2026-000015
-        |
-        | Using the procurement request ID prevents duplicate sequence numbers.
-        |
-        */
-        $loNumber =
-            'LO-'
-            . now()->format('Y')
-            . '-'
-            . str_pad(
-                (string) $procurementRequest->procurement_request_id,
-                6,
-                '0',
-                STR_PAD_LEFT
-            );
-
-
-        $loDate = now()->toDateString();
-
-
-        $totalAmount = $itemizedTotalCents / 100;
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Generate Official LO PDF
-        |--------------------------------------------------------------------------
-        |
-        | localOrder.blade.php is the documented Local Order template.
-        |
-        */
-        $pdf = Pdf::loadView(
-            'execution.localOrder',
-            [
-                'procurementRequest' => $procurementRequest,
-
-                'selectedQuotation' =>
-                    $procurementRequest->selectedQuotation,
-
-                'vendor' =>
-                    $procurementRequest->selectedQuotation->vendor,
-
-                'loItems' => $loItems,
-
-                'loNumber' => $loNumber,
-
-                'loDate' => $loDate,
-
-                'totalAmount' => $totalAmount,
-            ]
-        )->setPaper('a4', 'portrait');
-
-
-        $pdfContents = $pdf->output();
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | File Storage Path
-        |--------------------------------------------------------------------------
-        */
-        $fileName = $loNumber . '.pdf';
-
-        $filePath = 'local_orders/' . $fileName;
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Save LO + Update Workflow Atomically
-        |--------------------------------------------------------------------------
-        */
-        $storedFilePath = null;
-
-
-        try {
-
-            $localOrder = DB::transaction(function () use (
-                $procurementRequest,
-                $user,
-                $loNumber,
-                $loDate,
-                $totalAmount,
-                $filePath,
-                $pdfContents,
-                &$storedFilePath
-            ) {
-
-                /*
-                |--------------------------------------------------------------------------
-                | Lock Request During Final Generation
-                |--------------------------------------------------------------------------
-                |
-                | Prevent two simultaneous Generate button submissions from
-                | producing duplicate Local Orders.
-                |
-                */
-                $lockedRequest = ProcurementRequest::query()
-                    ->where(
-                        'procurement_request_id',
-                        $procurementRequest->procurement_request_id
-                    )
-                    ->lockForUpdate()
-                    ->firstOrFail();
-
-
-                abort_unless(
-                    (int) $lockedRequest->ptj_id
-                        === (int) $user->ptj_id,
-                    403,
-                    'You are not authorized to generate this Local Order.'
-                );
-
-
-                abort_unless(
-                    $lockedRequest->request_status
-                        === 'Approved_Bendahari',
-                    409,
-                    'This procurement request is no longer available for Local Order generation.'
-                );
-
-
-                $existingLocalOrder = LocalOrder::query()
-                    ->where(
-                        'procurement_request_id',
-                        $lockedRequest->procurement_request_id
-                    )
-                    ->first();
-
-
-                abort_if(
-                    $existingLocalOrder,
-                    409,
-                    'A Local Order has already been generated for this procurement request.'
-                );
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Store Official PDF
-                |--------------------------------------------------------------------------
-                */
-                Storage::disk('public')->put(
-                    $filePath,
-                    $pdfContents
-                );
-
-
-                $storedFilePath = $filePath;
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Create Local Order
-                |--------------------------------------------------------------------------
-                */
-                $localOrder = LocalOrder::create([
-                    'procurement_request_id' =>
-                        $lockedRequest->procurement_request_id,
-
-                    'selected_quotation_id' =>
-                        $lockedRequest->selected_quotation_id,
-
-                    'lo_number' =>
-                        $loNumber,
-
-                    'lo_date' =>
-                        $loDate,
-
-                    'total_amount' =>
-                        $totalAmount,
-
-                    'lo_file_path' =>
-                        $filePath,
-
-                    'lo_status' =>
-                        'Generated',
-                ]);
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Update Procurement Workflow
-                |--------------------------------------------------------------------------
-                */
-                $lockedRequest->update([
-                    'request_status' =>
-                        'LO_Generated',
-                ]);
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Audit Log
-                |--------------------------------------------------------------------------
-                */
-                AuditLog::create([
-                    'procurement_request_id' =>
-                        $lockedRequest->procurement_request_id,
-
-                    'user_id' =>
-                        $user->user_id,
-
-                    'action' =>
-                        'PTJ Generated Local Order',
-
-                    'description' =>
-                        'PTJ generated Local Order '
-                        . $loNumber
-                        . ' with approved amount RM '
-                        . number_format($totalAmount, 2)
-                        . '. Request status updated from '
-                        . 'Approved_Bendahari to LO_Generated.',
-                ]);
-
-
-                return $localOrder;
-            });
-
-
-        } catch (\Throwable $exception) {
-
-            /*
-            |--------------------------------------------------------------------------
-            | Clean Up PDF if Database Transaction Fails
-            |--------------------------------------------------------------------------
-            */
-            if (
-                $storedFilePath
-                && Storage::disk('public')->exists($storedFilePath)
-            ) {
-                Storage::disk('public')->delete($storedFilePath);
-            }
-
-
-            throw $exception;
-        }
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Generation Completed
-        |--------------------------------------------------------------------------
-        */
-        return redirect()
-            ->route(
-                'ptj.orders.local-order',
-                $localOrder
-            )
-            ->with(
-                'success',
-                'Local Order '
-                . $loNumber
-                . ' was generated successfully.'
-            );
+    
+public function generateLO(
+    Request $request,
+    ProcurementRequest $procurementRequest
+): RedirectResponse {
+
+    $user = auth()->user();
+
+    abort_unless($user?->role === 'finance_officer', 403);
+
+    if (
+        $user->ptj_id !== null
+        && (int) $user->ptj_id !== (int) $procurementRequest->ptj_id
+    ) {
+        abort(403);
     }
+
+    $procurementRequest->load([
+        'ptjDepartment',
+        'user',
+        'items',
+        'selectedQuotation.vendor',
+        'localOrder',
+    ]);
+
+    $higherValue = HigherValueLocalOrder::eligible($procurementRequest);
+    $lowerValue = $procurementRequest->request_status === 'Approved_KJ'
+        && ProcurementValueClassifier::isLowerValue(
+            $procurementRequest->estimated_amount,
+            $procurementRequest->approved_amount ?? 0
+        );
+    abort_unless($higherValue || $lowerValue, 409,
+        'This request is not eligible for LO generation.');
+
+    abort_if(
+        $procurementRequest->localOrder,
+        409,
+        'A Local Order already exists.'
+    );
+
+    abort_unless(
+        $procurementRequest->selectedQuotation
+        && (int) $procurementRequest
+            ->selectedQuotation
+            ->procurement_request_id
+            === (int) $procurementRequest->procurement_request_id,
+        409,
+        'The selected quotation is invalid.'
+    );
+
+    abort_if(
+        $procurementRequest->items->isEmpty(),
+        409,
+        'No procurement items were found.'
+    );
+
+    $validated = $request->validate([
+        'required_delivery_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:today'],
+        'unit_prices' => ['required', 'array'],
+        'unit_prices.*' => [
+            'required', 'numeric', 'min:0', 'decimal:0,2'
+        ],
+
+    ]);
+
+    $loItems = [];
+    $totalCents = 0;
+
+    foreach ($procurementRequest->items as $item) {
+        $id = $item->request_item_id;
+
+        if (!array_key_exists($id, $validated['unit_prices'])) {
+            return back()->withInput()->withErrors([
+                'unit_prices' => 'A unit price is missing.',
+            ]);
+        }
+
+        $priceCents = (int) round(
+            (float) $validated['unit_prices'][$id] * 100
+        );
+
+        $quantity = (int) $item->quantity;
+
+        $lineCents = $priceCents * $quantity;
+        $totalCents += $lineCents;
+
+        $loItems[] = [
+            'request_item_id' => $id,
+            'item_name' => $item->item_name,
+            'item_description' => $item->item_description,
+            'quantity' => $quantity,
+            'unit_price' => $priceCents / 100,
+            'line_total' => $lineCents / 100,
+        ];
+    }
+
+    $approvedCents = (int) round(
+        (float) $procurementRequest->approved_amount * 100
+    );
+
+    if ($totalCents !== $approvedCents) {
+        return back()->withInput()->withErrors([
+            'lo_total' =>
+                'The LO itemized total must equal the approved '
+                . 'quotation amount of RM '
+                . number_format($approvedCents / 100, 2) . '.',
+        ]);
+    }
+
+    $loNumber = 'LO-' . now()->format('Y') . '-'
+        . str_pad(
+            (string) $procurementRequest->procurement_request_id,
+            6,
+            '0',
+            STR_PAD_LEFT
+        );
+
+    $loDate = now()->toDateString();
+    $totalAmount = $totalCents / 100;
+
+    $deliveryDate = $validated['required_delivery_date'];
+    $details = LocalOrderDocument::details($procurementRequest, null);
+    $details['prepared_by_user_id'] = (int) $user->user_id;
+    $details['prepared_by_name'] = $user->user_name;
+    $details['prepared_by_role'] = 'Finance Officer';
+    $details['prepared_at'] = now()->toDateTimeString();
+    $pdfContents = LocalOrderDocument::render(
+        $details, $loItems, $loNumber, $loDate, $deliveryDate, $totalCents
+    );
+
+    // Keep both new branches private. Legacy lower-value files are still readable.
+    $branch = $higherValue ? 'higher_value' : 'lower_value';
+    $filePath = 'local_orders/' . $branch . '/' . $loNumber . '-' . Str::uuid() . '.draft.pdf';
+
+    $storedPath = null;
+
+    try {
+        DB::transaction(function () use (
+            $procurementRequest,
+            $user,
+            $loNumber,
+            $loDate,
+            $totalAmount,
+            $filePath,
+            $pdfContents,
+            $higherValue,
+            $details,
+            $loItems,
+            $deliveryDate,
+            &$storedPath
+        ) {
+            $locked = ProcurementRequest::where(
+                'procurement_request_id',
+                $procurementRequest->procurement_request_id
+            )->lockForUpdate()->firstOrFail();
+
+            abort_unless(
+                $higherValue
+                    ? HigherValueLocalOrder::eligible($locked)
+                    : ($locked->request_status === 'Approved_KJ'
+                        && ProcurementValueClassifier::isLowerValue(
+                            $locked->estimated_amount,
+                            $locked->approved_amount ?? 0
+                        )),
+                409
+            );
+
+            if (
+                $user->ptj_id !== null
+                && (int) $user->ptj_id !== (int) $locked->ptj_id
+            ) {
+                abort(403);
+            }
+
+            abort_if(
+                LocalOrder::where(
+                    'procurement_request_id',
+                    $locked->procurement_request_id
+                )->exists(),
+                409,
+                'A Local Order already exists.'
+            );
+
+            abort_unless(
+                (int) $locked->selected_quotation_id
+                    === (int) $procurementRequest->selected_quotation_id
+                && (int) round((float) $locked->approved_amount * 100)
+                    === (int) round($totalAmount * 100),
+                409,
+                'The approved quotation or amount has changed.'
+            );
+
+            LocalOrderDocument::validateItems($loItems, $locked);
+            $disk = Storage::disk('local');
+            $storedPath = $filePath;
+            $stored = $disk->put($filePath, $pdfContents);
+            if (!$stored) {
+                throw new \RuntimeException('Unable to store the Local Order PDF.');
+            }
+
+            $localOrder = LocalOrder::create([
+                'procurement_request_id' =>
+                    $locked->procurement_request_id,
+                'selected_quotation_id' =>
+                    $locked->selected_quotation_id,
+                'lo_number' => $loNumber,
+                'lo_date' => $loDate,
+                'total_amount' => $totalAmount,
+                'lo_file_path' => $filePath,
+                'lo_status' => 'Draft',
+                'required_delivery_date' => $deliveryDate,
+                'document_details' => $details,
+            ]);
+            $localOrder->items()->createMany($loItems);
+
+            // Preserve Approved_KJ / Approved_JKSH until the relevant LO approver acts.
+            // Do not convert the budget reservation while this LO is Draft.
+
+            AuditLog::create([
+                'procurement_request_id' =>
+                    $locked->procurement_request_id,
+                'user_id' => $user->user_id,
+                'action' => 'Finance Officer Generated Draft LO',
+                'description' =>
+                    'Finance Officer prepared Local Order '
+                    . $loNumber
+                    . ($higherValue
+                        ? ' for separate Bendahari LO approval.'
+                        : ' for separate KJ LO approval.'),
+            ]);
+        });
+    } catch (\Throwable $exception) {
+        $disk = Storage::disk('local');
+        if ($storedPath) {
+            $disk->delete($storedPath);
+        }
+
+        throw $exception;
+    }
+
+    return redirect()
+        ->route('finance.lo.index', ['tab' => 'prepared'])
+        ->with(
+            'success',
+            'Local Order ' . $loNumber
+            . ($higherValue
+                ? ' has been prepared and sent for Bendahari LO approval.'
+                : ' has been prepared and sent for KJ LO approval.')
+        );
+}
 
 
     /**
      * Display the already-generated official Local Order PDF.
      */
-    public function showLocalOrder(
-        LocalOrder $localOrder
-    ): BinaryFileResponse {
-        $user = auth()->user();
+    
+public function showLocalOrder(
+    LocalOrder $localOrder
+): BinaryFileResponse {
 
+    $user = auth()->user();
 
-        $localOrder->load([
-            'procurementRequest',
-        ]);
+    $localOrder->load('procurementRequest');
 
+    $procurement = $localOrder->procurementRequest;
 
-        /*
-        |--------------------------------------------------------------------------
-        | PTJ Ownership Check
-        |--------------------------------------------------------------------------
-        */
+    abort_unless($procurement, 404);
+
+    $role = $user?->role;
+
+    if ($role === 'ptj') {
         abort_unless(
-            (int) $localOrder->procurementRequest->ptj_id
-                === (int) $user->ptj_id,
-            403,
-            'You are not authorized to view this Local Order.'
+            (int) $user->ptj_id === (int) $procurement->ptj_id,
+            403
         );
 
-
-        /*
-        |--------------------------------------------------------------------------
-        | PDF Availability Check
-        |--------------------------------------------------------------------------
-        */
-        abort_if(
-            !$localOrder->lo_file_path
-            || !Storage::disk('public')->exists(
-                $localOrder->lo_file_path
+        abort_unless(
+            in_array(
+                $localOrder->lo_status,
+                ['Generated', 'Delivered', 'Closed'],
+                true
+            )
+            && in_array(
+                $procurement->request_status,
+                [
+                    'LO_Generated',
+                    'Delivered',
+                    'Delivery_Received',
+                    'Completed',
+                ],
+                true
             ),
-            404,
-            'The generated Local Order PDF could not be found.'
+            403,
+            'This Local Order has not yet received final LO approval.'
         );
-
-
-        $absolutePath = Storage::disk('public')->path(
-            $localOrder->lo_file_path
+    } elseif ($role === 'kj') {
+        abort_unless(
+            (int) $user->ptj_id === (int) $procurement->ptj_id
+                && !HigherValueLocalOrder::isPrivatePdfPath($localOrder->lo_file_path)
+                && $procurement->request_status !== 'Approved_JKSH'
+                && ProcurementValueClassifier::category(
+                    $procurement->estimated_amount, $procurement->approved_amount
+                ) === 'lower',
+            403
         );
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | Open PDF Inside Browser
-        |--------------------------------------------------------------------------
-        |
-        | Browser PDF viewers normally provide their own print/download
-        | controls, so we do not need another PDF generation process.
-        |
-        */
-        return response()->file(
-            $absolutePath,
-            [
-                'Content-Type' =>
-                    'application/pdf',
-
-                'Content-Disposition' =>
-                    'inline; filename="'
-                    . $localOrder->lo_number
-                    . '.pdf"',
-            ]
+    } elseif ($role === 'bendahari') {
+        // The Bendahari PDF route is for higher-value LOs only.
+        // Higher-value route is established by its secured PDF and verified
+        // JKSH B decision, even when the final price is below RM20,000.
+        abort_unless(
+            HigherValueLocalOrder::isPrivatePdfPath($localOrder->lo_file_path)
+            && $procurement->jkshBDecision?->committee_decision === 'Approved'
+            && $procurement->jkshBDecision?->verification_status === 'Verified',
+            403
         );
+    } elseif ($role === 'finance_officer') {
+        if ($user->ptj_id !== null) {
+            abort_unless(
+                (int) $user->ptj_id === (int) $procurement->ptj_id,
+                403
+            );
+        }
+    } else {
+        abort(403);
     }
+
+    $diskName = LocalOrderDocument::disk($localOrder->lo_file_path);
+    // A higher-value LO must never fall back to a public PDF.
+    abort_if(
+        (ProcurementValueClassifier::category(
+            $procurement->estimated_amount, $procurement->approved_amount
+        ) === 'higher'
+        || ($procurement->jkshBDecision?->committee_decision === 'Approved'
+            && $procurement->jkshBDecision?->verification_status === 'Verified'))
+        && $diskName !== 'local',
+        403
+    );
+
+    abort_unless(
+        $localOrder->lo_file_path
+        && Storage::disk($diskName)->exists(
+            $localOrder->lo_file_path
+        ),
+        404,
+        'Local Order PDF not found.'
+    );
+
+    return response()->file(
+        Storage::disk($diskName)->path(
+            $localOrder->lo_file_path
+        ),
+        [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' =>
+                'inline; filename="'
+                . $localOrder->lo_number
+                . '.pdf"',
+        ]
+    );
+}
+
 
     /**
      * Display the PTJ delivery confirmation form.
@@ -1776,6 +1503,7 @@ class ExecutionController extends Controller
                         'like',
                         '%' . $search . '%'
                     );
+                    $paymentQuery->orWhere('voucher_details->number', 'like', '%' . $search . '%');
 
 
                     /*
@@ -1914,7 +1642,7 @@ class ExecutionController extends Controller
 
         $paymentHistory =
             $query
-                ->latest('updated_at')
+                ->orderByRaw('COALESCE(paid_at, updated_at) DESC')
                 ->paginate(10)
                 ->withQueryString();
 
@@ -1951,6 +1679,7 @@ class ExecutionController extends Controller
             'localOrder.procurementRequest.user',
 
             'localOrder.selectedQuotation.vendor',
+            'localOrder.items',
         ]);
 
 
@@ -2037,151 +1766,265 @@ class ExecutionController extends Controller
         );
     }
 
-    /**
-     * Simulate completion of the external payment process.
-     */
-    public function markAsPaid(
-        DeliveryOrder $deliveryOrder
-    ): RedirectResponse {
+    // Payment voucher preparation, review and simulated payment.
+    private function authorizePaymentBendahari(): void
+    {
+        abort_unless(auth()->user()?->role === 'bendahari' && auth()->user()->is_active, 403);
+    }
 
-        $user = auth()->user();
+    private function requirePaymentCondition(bool $condition, string $message): void
+    {
+        if (!$condition) {
+            throw ValidationException::withMessages(['payment' => $message]);
+        }
+    }
 
+    private function lockPaymentRecord(DeliveryOrder $deliveryOrder): DeliveryOrder
+    {
+        return DeliveryOrder::query()->lockForUpdate()->findOrFail($deliveryOrder->getKey());
+    }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Database Transaction
-        |--------------------------------------------------------------------------
-        |
-        | Lock the payment record so that two submissions cannot process
-        | the same payment simultaneously.
-        |
-        */
-
-        DB::transaction(
-            function () use (
-                $deliveryOrder,
-                $user
-            ) {
-
-                $lockedDeliveryOrder =
-                    DeliveryOrder::where(
-                        'delivery_order_id',
-                        $deliveryOrder
-                            ->delivery_order_id
-                    )
-                        ->lockForUpdate()
-                        ->firstOrFail();
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Prevent Duplicate Payment Processing
-                |--------------------------------------------------------------------------
-                */
-
-                if (
-                    $lockedDeliveryOrder
-                        ->payment_status
-                    !== 'Pending'
-                ) {
-
-                    throw new \RuntimeException(
-                        'This payment has already been processed.'
-                    );
-                }
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Load Procurement Request
-                |--------------------------------------------------------------------------
-                */
-
-                $lockedDeliveryOrder->load([
-                    'localOrder.procurementRequest',
-                ]);
-
-
-                $procurementRequest =
-                    $lockedDeliveryOrder
-                        ->localOrder
-                        ?->procurementRequest;
-
-
-                if (!$procurementRequest) {
-
-                    throw new \RuntimeException(
-                        'The related procurement request could not be found.'
-                    );
-                }
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Mark Payment as Paid
-                |--------------------------------------------------------------------------
-                |
-                | Phase 1 B3 specifically requires:
-                |
-                | payment_status:
-                | Pending → Paid
-                |
-                | This simulates an external payment process.
-                |
-                */
-
-                $lockedDeliveryOrder->update(
-                    [
-                        'payment_status' =>
-                            'Paid',
-                    ]
-                );
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Audit Log
-                |--------------------------------------------------------------------------
-                */
-
-                AuditLog::create(
-                    [
-                        'procurement_request_id' =>
-                            $procurementRequest
-                                ->procurement_request_id,
-
-                        'user_id' =>
-                            $user->user_id,
-
-                        'action' =>
-                            'Bendahari Marked Payment as Paid',
-
-                        'description' =>
-                            'Bendahari marked payment for Local Order '
-                            . $lockedDeliveryOrder
-                                ->localOrder
-                                ->lo_number
-                            . ' as Paid. Payment status updated from Pending to Paid to simulate completion of the external payment process.',
-                    ]
-                );
+    /** The approved LO, not editable request estimates, is the source of the voucher. */
+    private function paymentVoucherContext(DeliveryOrder $delivery): array
+    {
+        $this->requirePaymentCondition($delivery->payment_status === 'Pending', 'This payment is no longer pending.');
+        $delivery->load(['localOrder.procurementRequest.ptjDepartment', 'localOrder.selectedQuotation.vendor', 'localOrder.items']);
+        $lo = $delivery->localOrder;
+        $request = $lo?->procurementRequest;
+        $quote = $lo?->selectedQuotation;
+        $vendor = $quote?->vendor;
+        $this->requirePaymentCondition($delivery->delivery_order_status === 'Matched'
+            && $lo?->lo_status === 'Delivered' && $request && $quote && $vendor && $request->ptjDepartment,
+            'A matched delivery and completed Local Order are required.');
+        $this->requirePaymentCondition($lo->lo_file_path && $delivery->do_pdf_path && $delivery->invoice_pdf_path
+            && Storage::disk(LocalOrderDocument::disk($lo->lo_file_path))->exists($lo->lo_file_path)
+            && Storage::disk('public')->exists($delivery->do_pdf_path)
+            && Storage::disk('public')->exists($delivery->invoice_pdf_path),
+            'The Local Order, Delivery Order and supplier invoice PDFs must all be available.');
+        $amount = ProcurementValueClassifier::cents($lo->total_amount);
+        $this->requirePaymentCondition($amount > 0 && $request->approved_amount !== null
+            && $amount === ProcurementValueClassifier::cents($request->approved_amount)
+            && $amount === ProcurementValueClassifier::cents($quote->total_amount)
+            && (int) $request->selected_quotation_id === (int) $quote->getKey()
+            && (int) $quote->procurement_request_id === (int) $request->getKey(),
+            'The Local Order amount or quotation does not match the approved request.');
+        // Earlier LOs may lack stored itemization. Do not invent prices or quantities.
+        $items = LocalOrderDocument::storedItems($lo);
+        if (count($items)) {
+            $sum = 0;
+            foreach ($items as $item) {
+                $line = ProcurementValueClassifier::cents($item['line_total']);
+                $this->requirePaymentCondition($item['quantity'] > 0 && $line >= 0
+                    && $line === $item['quantity'] * ProcurementValueClassifier::cents($item['unit_price']),
+                    'Stored Local Order itemization is inconsistent.');
+                $sum += $line;
             }
-        );
+            $this->requirePaymentCondition($sum === $amount, 'Stored Local Order items do not match the payable amount.');
+        } else {
+            $items = [['item_name' => $lo->document_details['request_title'] ?? $request->request_title,
+                'quantity' => null, 'line_total' => number_format($amount / 100, 2, '.', '')]];
+        }
 
+        // Snapshot document metadata only; line items remain in local_order_items.
+        $metadata = [
+            'lo_number' => $lo->lo_number,
+            'do_number' => $delivery->do_number,
+            'payee' => $lo->document_details['vendor_name'] ?? $vendor->company_name,
+            'department' => $lo->document_details['department_name'] ?? $request->ptjDepartment->department_name,
+            'amount_cents' => $amount,
+            'method' => 'EFT — Simulated',
+            'items_hash' => hash('sha256', json_encode($items, JSON_THROW_ON_ERROR)),
+            'documents_hash' => hash('sha256', json_encode([
+                $lo->lo_file_path, $delivery->do_pdf_path, $delivery->invoice_pdf_path,
+            ], JSON_THROW_ON_ERROR)),
+        ];
+        return [$metadata, $items];
+    }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Success
-        |--------------------------------------------------------------------------
-        */
+    private function logPaymentActivity(DeliveryOrder $delivery, string $action, string $description): void
+    {
+        AuditLog::create([
+            'procurement_request_id' => $delivery->localOrder->procurement_request_id,
+            'user_id' => auth()->user()->getKey(),
+            'action' => $action,
+            'description' => $description,
+        ]);
+    }
 
-        return redirect()
-            ->route(
-                'bendahari.payments.index'
-            )
-            ->with(
-                'success',
-                'Payment has been marked as Paid successfully.'
-            );
+    /**
+     * Generate directly from the approved LO. If correcting a pending voucher,
+     * replace its PDF and invalidate any evidence linked to the previous version.
+     */
+    public function generatePaymentVoucher(Request $request, DeliveryOrder $deliveryOrder): RedirectResponse
+    {
+        $this->authorizePaymentBendahari();
+        $data = $request->validate([
+            'invoice_reference' => ['required', 'string', 'max:100'],
+            'voucher_revision' => ['nullable', 'string', 'size:64'],
+        ]);
+
+        $newPath = null;
+        $oldPath = null;
+        $oldEvidence = null;
+        try {
+            DB::transaction(function () use ($deliveryOrder, $data, &$newPath, &$oldPath, &$oldEvidence) {
+                $delivery = $this->lockPaymentRecord($deliveryOrder);
+                [$voucher, $items] = $this->paymentVoucherContext($delivery);
+                $existing = $delivery->voucher_details ?? [];
+                $oldPath = $delivery->voucher_file_path;
+                $oldEvidence = $delivery->payment_evidence_path;
+
+                if ($oldPath) {
+                    $this->requirePaymentCondition(
+                        isset($data['voucher_revision'])
+                        && hash_equals(hash('sha256', $oldPath), $data['voucher_revision']),
+                        'A voucher already exists or has changed. Open the current record to correct it.'
+                    );
+                    $this->requirePaymentCondition(
+                        $data['invoice_reference'] !== ($existing['invoice_reference'] ?? null),
+                        'Enter the corrected invoice reference before regenerating the voucher.'
+                    );
+                } else {
+                    $this->requirePaymentCondition(empty($data['voucher_revision']),
+                        'The voucher record changed. Refresh the page and try again.');
+                }
+
+                // Reuse the existing number, including unfinished drafts from the previous workflow.
+                $voucher['number'] = $existing['number'] ?? ('PV-' . now()->year . '-'
+                    . str_pad((string) $delivery->getKey(), 6, '0', STR_PAD_LEFT));
+                $voucher['invoice_reference'] = $data['invoice_reference'];
+                $voucher['drafted_at'] = now()->toDateTimeString();
+                $voucher['drafted_by'] = auth()->user()->user_name;
+                // Existing metadata keys retained for historical record compatibility.
+                $voucher['confirmed_at'] = $voucher['drafted_at'];
+                $voucher['reviewed_by'] = $voucher['drafted_by'];
+                $voucher['reviewed_staff_id'] = auth()->user()->staff_id;
+                $voucher['reviewed_role'] = 'Bendahari';
+                $voucher['generation_mode'] = 'direct';
+
+                // Additional PDF display information; prefer the original LO snapshot.
+                // Keep the payment-context keys and item hashes unchanged so previously
+                // prepared vouchers remain valid for payment.
+                $lo = $delivery->localOrder;
+                $voucher['vendor_ssm'] = $lo->document_details['vendor_ssm']
+                    ?? $lo->selectedQuotation->vendor->ssm_number;
+                $voucher['request_reference'] = $lo->document_details['request_reference']
+                    ?? ('REQ-' . str_pad((string) $lo->procurement_request_id, 4, '0', STR_PAD_LEFT));
+
+                $pdf = Pdf::loadView('execution.paymentVoucherPdf', compact('voucher', 'items'))
+                    ->setPaper('a4', 'portrait')->output();
+                $newPath = 'payment_vouchers/' . Str::uuid() . '.pdf';
+                if (!Storage::disk('local')->put($newPath, $pdf)) {
+                    throw new \RuntimeException('Could not save payment voucher PDF.');
+                }
+
+                $delivery->update([
+                    'voucher_details' => $voucher,
+                    'voucher_file_path' => $newPath,
+                    'payment_evidence_path' => null,
+                ]);
+                $this->logPaymentActivity($delivery,
+                    $oldPath ? 'Payment Voucher Regenerated' : 'Payment Voucher Generated',
+                    $oldPath
+                        ? $voucher['number'] . ' regenerated. Invoice reference corrected from '
+                            . ($existing['invoice_reference'] ?? 'not recorded') . ' to ' . $voucher['invoice_reference']
+                            . ($oldEvidence ? '. Previous payment evidence invalidated; upload new evidence.' : '.')
+                        : $voucher['number'] . ' generated for ' . $voucher['lo_number']
+                            . '. Invoice reference: ' . $voucher['invoice_reference'] . '.'
+                );
+            });
+        } catch (\Throwable $exception) {
+            if ($newPath) Storage::disk('local')->delete($newPath);
+            throw $exception;
+        }
+
+        // Superseded files are removed only after the replacement transaction succeeds.
+        if ($oldPath) Storage::disk('local')->delete($oldPath);
+        if ($oldEvidence) Storage::disk('local')->delete($oldEvidence);
+
+        return back()->with('success', $oldPath
+            ? 'Payment voucher regenerated. Review the corrected PDF and upload new payment evidence before payment.'
+            : 'Payment voucher generated. View and verify the PDF before uploading demonstration payment evidence.');
+    }
+
+    private function requireFinalizedPaymentVoucher(DeliveryOrder $delivery): void
+    {
+        $this->requirePaymentCondition(!empty($delivery->voucher_details['confirmed_at'])
+            && $delivery->voucher_file_path
+            && Storage::disk('local')->exists($delivery->voucher_file_path),
+            'A finalized payment voucher is required.');
+    }
+
+    public function uploadPaymentEvidence(Request $request, DeliveryOrder $deliveryOrder): RedirectResponse
+    {
+        $this->authorizePaymentBendahari();
+        $request->validate(['payment_evidence' => ['required', 'file', 'mimes:pdf', 'max:5120']]);
+        $newPath = null;
+        $oldPath = null;
+        try {
+            DB::transaction(function () use ($request, $deliveryOrder, &$newPath, &$oldPath) {
+                $delivery = $this->lockPaymentRecord($deliveryOrder);
+                $this->paymentVoucherContext($delivery);
+                $this->requireFinalizedPaymentVoucher($delivery);
+                $oldPath = $delivery->payment_evidence_path;
+                $newPath = 'payment_evidence/' . Str::uuid() . '.pdf';
+                if (!Storage::disk('local')->put($newPath, $request->file('payment_evidence')->getContent())) {
+                    throw new \RuntimeException('Could not save payment evidence.');
+                }
+                $delivery->update(['payment_evidence_path' => $newPath]);
+                $this->logPaymentActivity($delivery, 'Simulated Payment Evidence Uploaded', 'Demonstration evidence ' . ($oldPath ? 'replaced' : 'uploaded') . ' for ' . $delivery->voucher_details['number'] . '.');
+            });
+        } catch (\Throwable $exception) {
+            if ($newPath) Storage::disk('local')->delete($newPath);
+            throw $exception;
+        }
+        if ($oldPath) Storage::disk('local')->delete($oldPath);
+        return back()->with('success', 'Demonstration payment evidence saved.');
+    }
+
+    public function markAsPaid(DeliveryOrder $deliveryOrder): RedirectResponse
+    {
+        $this->authorizePaymentBendahari();
+        DB::transaction(function () use ($deliveryOrder) {
+            $delivery = $this->lockPaymentRecord($deliveryOrder);
+            [$metadata] = $this->paymentVoucherContext($delivery);
+            $this->requireFinalizedPaymentVoucher($delivery);
+            foreach ($metadata as $field => $value) {
+                $this->requirePaymentCondition(($delivery->voucher_details[$field] ?? null) === $value, 'The finalized voucher does not match the approved order.');
+            }
+            $this->requirePaymentCondition($delivery->payment_evidence_path
+                && Storage::disk('local')->exists($delivery->payment_evidence_path),
+                'Upload demonstration payment evidence before confirming payment.');
+            $delivery->update(['payment_status' => 'Paid', 'paid_at' => now()]);
+            $this->logPaymentActivity($delivery, 'Bendahari Marked Payment as Paid',
+                'Simulated payment completed for ' . $metadata['lo_number'] . ' using voucher ' . $delivery->voucher_details['number'] . '. No funds transferred.');
+        });
+        return redirect()->route('bendahari.payments.history')->with('success', 'Simulated payment recorded as Paid.');
+    }
+
+    private function paymentPdfResponse(?string $path, string $name, bool $download = false): BinaryFileResponse
+    {
+        $this->authorizePaymentBendahari();
+        abort_unless($path && Storage::disk('local')->exists($path), 404);
+        $headers = ['Content-Type' => 'application/pdf', 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];
+        $file = Storage::disk('local')->path($path);
+        return $download ? response()->download($file, $name, $headers)
+            : response()->file($file, $headers + ['Content-Disposition' => 'inline; filename="' . $name . '"']);
+    }
+
+    public function viewPaymentVoucher(DeliveryOrder $deliveryOrder): BinaryFileResponse
+    {
+        return $this->paymentPdfResponse($deliveryOrder->voucher_file_path, 'Voucher-' . $deliveryOrder->getKey() . '.pdf');
+    }
+
+    public function downloadPaymentVoucher(DeliveryOrder $deliveryOrder): BinaryFileResponse
+    {
+        return $this->paymentPdfResponse($deliveryOrder->voucher_file_path, ($deliveryOrder->voucher_details['number'] ?? 'Voucher-' . $deliveryOrder->getKey()) . '.pdf', true);
+    }
+
+    public function viewPaymentEvidence(DeliveryOrder $deliveryOrder): BinaryFileResponse
+    {
+        return $this->paymentPdfResponse($deliveryOrder->payment_evidence_path, 'Payment-Evidence-' . $deliveryOrder->getKey() . '.pdf');
     }
 
     /**
@@ -2208,16 +2051,16 @@ class ExecutionController extends Controller
         );
 
 
-        abort_if(
-            !Storage::disk('public')
-                ->exists($localOrder->lo_file_path),
+        // All new PDFs are private; legacy lower-value PDFs remain supported.
+        $diskName = LocalOrderDocument::disk($localOrder->lo_file_path);
+        abort_unless(
+            $localOrder->lo_status !== 'Draft'
+            && Storage::disk($diskName)->exists($localOrder->lo_file_path),
             404
         );
 
-
         return response()->file(
-            Storage::disk('public')
-                ->path($localOrder->lo_file_path),
+            Storage::disk($diskName)->path($localOrder->lo_file_path),
             [
                 'Content-Type' =>
                     'application/pdf',
@@ -2380,5 +2223,341 @@ class ExecutionController extends Controller
         );
     }
 
-    
+
+public function financeLOQueue(Request $request): View
+{
+    $user = auth()->user();
+
+    abort_unless($user?->role === 'finance_officer', 403);
+
+    $limit = ProcurementValueClassifier::DELEGATED_LIMIT_CENTS / 100;
+    $max = ProcurementValueClassifier::DIRECT_PURCHASE_LIMIT_CENTS / 100;
+
+    $query = ProcurementRequest::query()
+        ->whereNotNull('selected_quotation_id')
+        ->whereDoesntHave('localOrder')
+        ->where(function ($branches) use ($limit, $max) {
+            $branches->where(function ($lower) use ($limit) {
+                $lower->where('request_status', 'Approved_KJ')
+                    ->where('estimated_amount', '>', 0)
+                    ->where('estimated_amount', '<=', $limit)
+                    ->where('approved_amount', '>', 0)
+                    ->where('approved_amount', '<=', $limit);
+            })->orWhere(function ($higher) use ($limit, $max) {
+                $higher->where('request_status', 'Approved_JKSH')
+                    ->where('estimated_amount', '>', 0)
+                    ->where('estimated_amount', '<=', $max)
+                    ->where('approved_amount', '>', 0)
+                    ->where('approved_amount', '<=', $max)
+                    // Original higher-value routing is locked by verified JKSH B.
+                    // The committee may choose a lower-priced final quotation.
+                    ->whereHas('jkshBDecision', function ($decision) {
+                        $decision->where('committee_decision', 'Approved')
+                            ->where('verification_status', 'Verified')
+                            ->whereNotNull('verified_at')
+                            ->whereColumn(
+                                'jksh_b_decisions.selected_quotation_id',
+                                'procurement_requests.selected_quotation_id'
+                            );
+                    });
+            });
+        });
+
+    // Assigned finance staff see only their PTJ.
+    // Central finance accounts with no PTJ assignment see all.
+    if ($user->ptj_id !== null) {
+        $query->where('ptj_id', $user->ptj_id);
+    }
+
+    $pendingCount = (clone $query)->count();
+
+    $search = trim((string) $request->query('search', ''));
+
+    if ($search !== '') {
+        $query->where(function ($q) use ($search) {
+            $q->where('request_title', 'like', "%{$search}%");
+
+            $number = preg_replace('/\D/', '', $search);
+
+            if ($number !== '' && ctype_digit($number)) {
+                $q->orWhere(
+                    'procurement_request_id',
+                    (int) $number
+                );
+            }
+        });
+    }
+
+    $pendingRequests = $query
+        ->with([
+            'user',
+            'ptjDepartment',
+            'selectedQuotation.vendor',
+            'jkshBDecision',
+        ])
+        ->latest('updated_at')
+        ->paginate(10)
+        ->withQueryString();
+
+    $tab = $request->query('tab') === 'prepared' ? 'prepared' : 'pending';
+    $preparedQuery = LocalOrder::query()->whereHas('procurementRequest', function ($q) use ($user) {
+        if ($user->ptj_id !== null) {
+            $q->where('ptj_id', $user->ptj_id);
+        }
+    });
+    $preparedCount = (clone $preparedQuery)->count();
+    if ($search !== '') {
+        $preparedQuery->where(function ($q) use ($search) {
+            $q->where('lo_number', 'like', "%{$search}%")
+                ->orWhereHas('procurementRequest', function ($r) use ($search) {
+                    $r->where('request_title', 'like', "%{$search}%");
+                });
+        });
+    }
+    $preparedOrders = $preparedQuery->with(['procurementRequest.ptjDepartment', 'procurementRequest.selectedQuotation.vendor'])
+        ->latest('local_order_id')->paginate(10, ['*'], 'prepared_page')->withQueryString();
+
+    return view('execution.financeLOQueue', compact(
+        'pendingRequests', 'pendingCount', 'search', 'tab', 'preparedOrders', 'preparedCount'
+    ));
+}
+
+    /**
+     * Higher-value (> RM20,000 to RM50,000) LO approval by Bendahari.
+     * Separate from JKSH B decision verification and KJ lower-value LO approval.
+     */
+    public function bendahariLocalOrders(): View
+    {
+        abort_unless(Auth::user()?->role === 'bendahari', 403);
+
+        $limit = ProcurementValueClassifier::DELEGATED_LIMIT_CENTS / 100;
+        $max = ProcurementValueClassifier::DIRECT_PURCHASE_LIMIT_CENTS / 100;
+
+        $pendingLocalOrders = LocalOrder::query()
+            ->where('lo_status', 'Draft')
+            ->whereHas('procurementRequest', function ($query) use ($limit, $max) {
+                $query->where('request_status', 'Approved_JKSH')
+                    ->where('estimated_amount', '>', 0)
+                    ->where('estimated_amount', '<=', $max)
+                    ->where('approved_amount', '>', 0)
+                    ->where('approved_amount', '<=', $max)
+                    // The verified JKSH B decision keeps this on the Bendahari
+                    // LO path even when the final quotation is RM20,000 or less.
+                    ->whereHas('jkshBDecision', function ($decision) {
+                        $decision->where('committee_decision', 'Approved')
+                            ->where('verification_status', 'Verified')
+                            ->whereNotNull('verified_at')
+                            ->whereColumn(
+                                'jksh_b_decisions.selected_quotation_id',
+                                'procurement_requests.selected_quotation_id'
+                            );
+                    });
+            })
+            ->with([
+                'procurementRequest.ptjDepartment',
+                'procurementRequest.jkshBDecision',
+                'selectedQuotation.vendor',
+            ])
+            ->latest('created_at')
+            ->paginate(10);
+
+        return view('approval.bendahariLocalOrders', compact('pendingLocalOrders'));
+    }
+
+    public function reviewBendahariLocalOrder(LocalOrder $localOrder): View
+    {
+        abort_unless(Auth::user()?->role === 'bendahari', 403);
+
+        $localOrder->load([
+            'procurementRequest.ptjDepartment',
+            'procurementRequest.user',
+            'procurementRequest.items',
+            'procurementRequest.jkshBDecision',
+            'procurementRequest.selectedQuotation.vendor',
+            'selectedQuotation.vendor',
+        ]);
+
+        $procurement = $localOrder->procurementRequest;
+        abort_unless(
+            $procurement
+            && $localOrder->lo_status === 'Draft'
+            && HigherValueLocalOrder::eligible($procurement)
+            && $this->matchesHigherValueApprovedRequest($localOrder, $procurement)
+            && HigherValueLocalOrder::isPrivatePdfPath($localOrder->lo_file_path)
+            && str_ends_with($localOrder->lo_file_path, '.draft.pdf'),
+            409,
+            'This LO is not eligible for Bendahari authorization.'
+        );
+
+        $signatureToken = \App\Services\LocalOrderSignature::token(Auth::user(), $localOrder);
+        $reviewDetails = LocalOrderDocument::withPreparer($localOrder, $localOrder->document_details ?? []);
+        return view('approval.bendahariLocalOrderReview', compact('localOrder', 'procurement', 'signatureToken', 'reviewDetails'));
+    }
+
+    public function approveBendahariLocalOrder(Request $request, LocalOrder $localOrder): RedirectResponse
+    {
+        $user = Auth::user();
+        abort_unless($user?->role === 'bendahari', 403);
+
+        $newApprovedPath = null;
+        $oldDraftPath = null;
+        $metadataPath = null;
+
+        try {
+            DB::transaction(function () use (
+                $localOrder, $user, $request, &$newApprovedPath, &$oldDraftPath, &$metadataPath
+            ) {
+                // Lock request first, just as the current KJ LO approval does.
+                $procurement = ProcurementRequest::whereKey($localOrder->procurement_request_id)
+                    ->lockForUpdate()->firstOrFail();
+                $lo = LocalOrder::whereKey($localOrder->getKey())
+                    ->lockForUpdate()->firstOrFail();
+
+                abort_unless(
+                    $lo->lo_status === 'Draft'
+                    && HigherValueLocalOrder::eligible($procurement)
+                    && $this->matchesHigherValueApprovedRequest($lo, $procurement)
+                    && HigherValueLocalOrder::isPrivatePdfPath($lo->lo_file_path)
+                    && str_ends_with($lo->lo_file_path, '.draft.pdf'),
+                    409,
+                    'This request is not awaiting higher-value LO approval.'
+                );
+
+                $oldDraftPath = $lo->lo_file_path;
+                $metadataPath = substr($oldDraftPath, 0, -strlen('.draft.pdf')) . '.items.json';
+                $disk = Storage::disk('local');
+                abort_unless($disk->exists($oldDraftPath), 409, 'The Draft LO PDF must be available.');
+                if ($lo->document_details !== null) {
+                    // New LO: persistent itemization is the source of truth.
+                    $snapshot = [
+                        'request_id' => (int) $lo->procurement_request_id,
+                        'quotation_id' => (int) $lo->selected_quotation_id,
+                        'total_cents' => ProcurementValueClassifier::cents($lo->total_amount),
+                        'signature_profile' => $lo->document_details['signature_profile'] ?? null,
+                        'lo_items' => LocalOrderDocument::storedItems($lo),
+                    ];
+                    LocalOrderDocument::validateItems($snapshot['lo_items'], $procurement);
+                } else {
+                    // Preserve the previous higher-value Draft LO workflow.
+                    abort_unless($disk->exists($metadataPath), 409, 'The legacy Draft LO itemization must be available.');
+                    $snapshot = json_decode($disk->get($metadataPath), true);
+                }
+                $approvedCents = ProcurementValueClassifier::cents($procurement->approved_amount);
+                abort_unless(
+                    is_array($snapshot)
+                    && ($snapshot['request_id'] ?? null) === (int) $procurement->getKey()
+                    && ($snapshot['quotation_id'] ?? null) === (int) $procurement->selected_quotation_id
+                    && ($snapshot['total_cents'] ?? null) === $approvedCents
+                    && is_array($snapshot['lo_items'] ?? null)
+                    && count($snapshot['lo_items']) > 0,
+                    409,
+                    'The Draft LO itemization record does not match the approved request.'
+                );
+
+                $items = $procurement->items()->get()->keyBy('request_item_id');
+                $sum = 0;
+                $seenItemIds = [];
+                foreach ($snapshot['lo_items'] as $line) {
+                    $id = $line['request_item_id'] ?? null;
+                    abort_unless(!isset($seenItemIds[$id]), 409, 'Duplicate item in Draft LO.');
+                    $seenItemIds[$id] = true;
+                    $realItem = $items->get($id);
+                    abort_unless($realItem && (int) $realItem->quantity === (int) ($line['quantity'] ?? -1),
+                        409, 'The Draft LO items have changed.');
+                    $price = ProcurementValueClassifier::cents($line['unit_price'] ?? -1);
+                    abort_unless($price >= 0, 409, 'Invalid Draft LO item price.');
+                    $sum += $price * (int) $realItem->quantity;
+                }
+                abort_unless(count($snapshot['lo_items']) === $items->count() && $sum === $approvedCents,
+                    409, 'The Draft LO itemization no longer matches its approved total.');
+                LocalOrderDocument::validateItems($snapshot['lo_items'], $procurement);
+
+                $budget = PtjBudget::where('ptj_id', $procurement->ptj_id)
+                    // JKSH B reservation uses the request's original budget year.
+                    ->where('budget_year', $procurement->created_at->year)
+                    ->lockForUpdate()->firstOrFail();
+
+                $heldCents = ProcurementValueClassifier::cents($procurement->budget_reservation_amount);
+                $reservedCents = ProcurementValueClassifier::cents($budget->reserved_amount);
+                $usedCents = ProcurementValueClassifier::cents($budget->used_amount);
+                $allocatedCents = ProcurementValueClassifier::cents($budget->allocated_amount);
+
+                abort_unless($heldCents >= $approvedCents && $reservedCents >= $heldCents,
+                    422, 'The PTJ budget reservation is insufficient for LO authorization.');
+
+                $newReserved = $reservedCents - $heldCents;
+                $newUsed = $usedCents + $approvedCents;
+                abort_unless($newReserved + $newUsed <= $allocatedCents, 422,
+                    'Approval would exceed the PTJ allocated budget.');
+
+                $authorization = \App\Services\LocalOrderSignature::confirm($request, $user, $lo);
+                $details = LocalOrderDocument::withPreparer($lo, $lo->document_details
+                    ?? LocalOrderDocument::details($procurement, null));
+                $details['signature_profile'] = null;
+                $pdfContents = LocalOrderDocument::render(
+                    $details,
+                    $snapshot['lo_items'],
+                    $lo->lo_number,
+                    $lo->lo_date->toDateString(),
+                    $lo->required_delivery_date?->toDateString(),
+                    $approvedCents,
+                    $authorization
+                );
+                $details['authorization'] = \App\Services\LocalOrderSignature::documentMetadata($authorization, $pdfContents);
+
+                $newApprovedPath = substr($oldDraftPath, 0, -strlen('.draft.pdf')) . '.approved.pdf';
+                if (!$disk->put($newApprovedPath, $pdfContents)) {
+                    throw new \RuntimeException('Unable to securely store the approved LO PDF.');
+                }
+
+                $budget->update([
+                    'reserved_amount' => $newReserved / 100,
+                    'used_amount' => $newUsed / 100,
+                ]);
+                if ($lo->document_details === null) {
+                    // Earlier higher-value drafts have a private, validated item snapshot.
+                    $lo->items()->createMany($snapshot['lo_items']);
+                }
+                $lo->update([
+                    'lo_status' => 'Generated',
+                    'lo_file_path' => $newApprovedPath,
+                    'document_details' => $details,
+                ]);
+                $procurement->update([
+                    'request_status' => 'LO_Generated',
+                    'budget_reservation_amount' => 0,
+                ]);
+                AuditLog::create([
+                    'procurement_request_id' => $procurement->getKey(),
+                    'user_id' => $user->user_id,
+                    'action' => 'Bendahari Approved Higher-Value Local Order',
+                    'description' => 'Bendahari approved and electronically signed LO ' . $lo->lo_number
+                        . ' at ' . $authorization['signed_at'] . '. Signature SHA-256: ' . $authorization['signature_sha256'] . '.'
+                        . ' after verified JKSH B approval. Released the full RM '
+                        . number_format($heldCents / 100, 2) . ' reservation and consumed RM '
+                        . number_format($approvedCents / 100, 2) . ' in used budget.',
+                ]);
+            });
+        } catch (\Throwable $exception) {
+            // The SQL transaction rolls back; delete any newly written final PDF.
+            if ($newApprovedPath !== null) {
+                Storage::disk('local')->delete($newApprovedPath);
+            }
+            throw $exception;
+        }
+
+        // Safe post-commit cleanup. The approved PDF is a separate private file.
+        Storage::disk('local')->delete(array_filter([$oldDraftPath, $metadataPath]));
+
+        return redirect()->route('bendahari.lo.index')->with('success',
+            'Higher-value LO approved and signed. PTJ may now view the final LO.');
+    }
+
+    private function matchesHigherValueApprovedRequest(LocalOrder $lo, ProcurementRequest $request): bool
+    {
+        return (int) $lo->procurement_request_id === (int) $request->getKey()
+            && (int) $lo->selected_quotation_id === (int) $request->selected_quotation_id
+            && ProcurementValueClassifier::cents($lo->total_amount)
+                === ProcurementValueClassifier::cents($request->approved_amount);
+    }
 }

@@ -810,6 +810,45 @@
         }
     }
 
+
+    /* PTJ verifier correction / updated AI review */
+    .correction-ai-card { margin-top: 22px; padding: 23px; background: var(--surface, #fff); border: 1px solid var(--border, #e2e8f0); border-radius: 14px; box-shadow: var(--shadow); }
+    .correction-ai-heading { margin: 0 0 7px; color: var(--navy, #10284b); font-weight: 800; font-size: 18px; }
+    .correction-ai-help { color: #64748b; font-size: 12px; line-height: 1.75; margin: 0 0 16px; }
+    .correction-ai-status { border-radius: 10px; padding: 12px 14px; background: #eef5ff; color: #334155; font-size: 12px; line-height: 1.7; margin-bottom: 15px; }
+    .correction-ai-result { padding: 16px; border-radius: 11px; background: #eef8fe; border: 1px solid #b8def6; margin-bottom: 16px; }
+    .correction-ai-result h3 { margin: 0 0 6px; color: #133b62; font-size: 15px; font-weight: 800; }
+    .correction-ai-result p { margin: 9px 0 0; color: #42556b; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.65; }
+    .correction-quote-grid { display:grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap:12px; margin: 15px 0; }
+    .correction-quote-option { border:1px solid #dce5ef; border-radius:11px; background:#fff; padding:14px; cursor:pointer; min-width:0; }
+    .correction-quote-option:has(input:checked) { border: 2px solid #0d9488; background:#eefbf8; padding: 13px; }
+    .correction-quote-option input { accent-color:#0d9488; margin-right:7px; }
+    .correction-quote-option strong { font-size:12px; overflow-wrap:anywhere; }
+    .correction-quote-option .amount { font-size:17px; font-weight:800; color:#087b7b; margin-top:9px; }
+    .correction-quote-option small { display:block; margin-top:5px; color:#64748b; font-size:10px; }
+    .correction-justify { display:block; width:100%; min-height:100px; border-radius:9px; border:1px solid #cbd5e1; padding:12px; resize:vertical; font-family:inherit; font-size:12px; line-height:1.6; box-sizing:border-box; }
+    .correction-submit { background:#0d9488; color:#fff; font-size:12px; font-weight:800; border:0; border-radius:9px; padding:13px 18px; cursor:pointer; margin-top:13px; }
+    .correction-submit:disabled { background:#94a3b8; cursor:not-allowed; }
+    @media (max-width:800px) { .correction-quote-grid { grid-template-columns:1fr; } }
+
+
+    /* Part 2A — supplier evidence (hidden for lower-value procurement) */
+    .higher-value-documents {
+        display: none;
+        margin-top: 16px;
+        padding: 14px;
+        background: #f4f8ff;
+        border: 1px solid #c9d8ee;
+        border-radius: 10px;
+    }
+    .higher-value-documents.is-visible { display: block; }
+    .higher-value-documents h4 { font-size: 12px; margin: 0 0 8px; color: #25446b; }
+    .higher-value-documents p { font-size: 11px; color: #465a72; margin: 0 0 12px; }
+    .higher-value-documents label { display: block; margin-top: 8px; font-size: 11px; font-weight: 700; }
+    .higher-value-documents input[type=file] { display: block; margin-top: 4px; font-size: 11px; max-width: 100%; }
+    .higher-value-documents a { display: inline-block; font-size: 11px; margin: 4px 0 6px; }
+    .higher-doc-error { margin-top: 4px; color: #b91c1c; font-size: 11px; }
+
 @endsection
 
 
@@ -939,7 +978,11 @@
 
 
     <div class="page-description">
-        Update the returned procurement request and resubmit it for KJ approval.
+        @if($procurementRequest->request_status === 'Pending_Verifier_Edit')
+            Correct your request, save changes to refresh Gemini when needed, then review the recommendation and resubmit to Verifier below.
+        @else
+            Update the returned procurement request and resubmit it for KJ approval.
+        @endif
     </div>
 
 </div>
@@ -958,7 +1001,7 @@
     <div>
 
         <div class="return-label">
-            KJ Remarks for Return
+            {{ $procurementRequest->request_status === 'Pending_Verifier_Edit' ? 'Verifier Remarks for Correction' : 'KJ Remarks for Return' }}
         </div>
 
         <div class="return-text">
@@ -1018,7 +1061,7 @@
                         </div>
 
                         <div class="section-subtitle">
-                            Update the information requested by KJ.
+                            {{ $procurementRequest->request_status === 'Pending_Verifier_Edit' ? 'Correct the information identified by Verifier.' : 'Update the information requested by KJ.' }}
                         </div>
 
                     </div>
@@ -1746,6 +1789,38 @@
 
                         </div>
 
+                        <div class="higher-value-documents" data-higher-documents>
+                            <h4>Additional Supplier Documents (above RM20,000)</h4>
+                            <p>PDF only, max 5 MB each. Existing PDFs are retained unless replaced. For higher-value procurement all three are required per vendor before submission.</p>
+                            <label>SSM Registration Certificate
+                                @if($existingQuotation && $existingQuotation->ssm_certificate_path)
+                                    <a href="{{ route('procurement.supporting-document.show', [$existingQuotation, 'ssm_certificate']) }}" target="_blank" rel="noopener">View current PDF</a>
+                                @else
+                                    <small>Not yet uploaded</small>
+                                @endif
+                                <input type="file" name="quotations[{{ $index }}][ssm_certificate]" accept="application/pdf,.pdf">
+                            </label>
+                            @error("quotations.$index.ssm_certificate")<div class="higher-doc-error">{{ $message }}</div>@enderror
+                            <label>MOF Registration Certificate
+                                @if($existingQuotation && $existingQuotation->mof_certificate_path)
+                                    <a href="{{ route('procurement.supporting-document.show', [$existingQuotation, 'mof_certificate']) }}" target="_blank" rel="noopener">View current PDF</a>
+                                @else
+                                    <small>Not yet uploaded</small>
+                                @endif
+                                <input type="file" name="quotations[{{ $index }}][mof_certificate]" accept="application/pdf,.pdf">
+                            </label>
+                            @error("quotations.$index.mof_certificate")<div class="higher-doc-error">{{ $message }}</div>@enderror
+                            <label>Recent Bank Statement (at least one month)
+                                @if($existingQuotation && $existingQuotation->bank_statement_path)
+                                    <a href="{{ route('procurement.supporting-document.show', [$existingQuotation, 'bank_statement']) }}" target="_blank" rel="noopener">View current PDF</a>
+                                @else
+                                    <small>Not yet uploaded</small>
+                                @endif
+                                <input type="file" name="quotations[{{ $index }}][bank_statement]" accept="application/pdf,.pdf">
+                            </label>
+                            @error("quotations.$index.bank_statement")<div class="higher-doc-error">{{ $message }}</div>@enderror
+                        </div>
+
                     </div>
 
                 @endforeach
@@ -1776,7 +1851,7 @@
                 class="submit-button"
                 id="submitButton"
             >
-                Save Changes and Resubmit
+                {{ $procurementRequest->request_status === 'Pending_Verifier_Edit' ? 'Save Corrections & Review AI' : 'Save Changes and Resubmit' }}
             </button>
 
         </div>
@@ -1786,6 +1861,122 @@
 
 </form>
 
+
+@if($procurementRequest->request_status === 'Pending_Verifier_Edit')
+    @php
+        $aiRecommendation = $procurementRequest->aiRecommendation;
+        $aiStatus = $aiRecommendation?->api_status;
+        $aiRecommended = $aiRecommendation?->recommended_quotation_id
+            ? $procurementRequest->quotations->firstWhere('quotation_id', $aiRecommendation->recommended_quotation_id)
+            : null;
+        $canSubmitCorrection = !in_array($aiStatus, ['Pending', 'Processing'], true);
+
+        $displayVendorMap = [];
+        foreach ($procurementRequest->quotations->sortBy('quotation_id')->values() as $index => $quote) {
+            $n = $index + 1;
+            $letters = '';
+            while ($n > 0) {
+                $n--;
+                $letters = chr(65 + ($n % 26)) . $letters;
+                $n = intdiv($n, 26);
+            }
+            $displayVendorMap['Vendor ' . $letters] = $quote->vendor?->company_name ?? 'Vendor ' . $letters;
+        }
+        $aiExplanation = $aiRecommendation?->justification_text;
+        if ($aiExplanation) {
+            $aiExplanation = preg_replace_callback('/\bVendor [A-Z]+\b/', fn ($m) => $displayVendorMap[$m[0]] ?? $m[0], $aiExplanation);
+        }
+    @endphp
+
+    <section class="correction-ai-card" id="correctionAiReview">
+        <h2 class="correction-ai-heading">Updated Quotation Evaluation & PTJ Proposal</h2>
+        <p class="correction-ai-help">First save any corrected request or quotation details above. Then review the latest saved quotation comparison, confirm your preferred vendor and justification, and submit to Verifier. This action checks and reserves the budget once.</p>
+
+        <div class="correction-ai-status">
+            <strong>Gemini evaluation status: {{ $aiStatus ?? 'Not Available' }}</strong>
+            @if(in_array($aiStatus, ['Pending', 'Processing'], true))
+                <div>Gemini is processing the updated quotations. Refresh this page when evaluation is finished; submission is temporarily unavailable.</div>
+                <button type="button" onclick="window.location.reload()" class="correction-submit">Refresh Evaluation</button>
+            @elseif(in_array($aiStatus, ['Failed', 'Timeout'], true))
+                <div>AI recommendation is unavailable. You can still compare the quotations and submit a manually justified vendor choice.</div>
+            @else
+                <div>AI is advisory. PTJ remains responsible for the proposed quotation; KJ makes the approval decision.</div>
+            @endif
+        </div>
+
+        @if($aiStatus === 'Completed' && $aiRecommended)
+            <div class="correction-ai-result">
+                <h3>AI Recommended: {{ $aiRecommended->vendor?->company_name ?? 'Vendor' }} — RM {{ number_format((float)$aiRecommended->total_amount,2) }}</h3>
+                <p>{{ $aiExplanation ?: 'No explanation provided.' }}</p>
+            </div>
+        @endif
+
+        @if($errors->has('ai_evaluation') || $errors->has('proposed_quotation_id') || $errors->has('selection_justification') || $errors->has('budget'))
+            <div class="alert alert-error">{{ $errors->first('ai_evaluation') ?: $errors->first('proposed_quotation_id') ?: $errors->first('selection_justification') ?: $errors->first('budget') }}</div>
+        @endif
+
+        <form method="POST" enctype="multipart/form-data"
+              id="correctionProposalForm"
+              action="{{ route('ptj.procurement.submit-verifier', $procurementRequest->procurement_request_id) }}"
+              onsubmit="return confirm('Submit your corrected procurement request to the PTJ Verifier? The budget will be reserved once.');">
+            @csrf
+            <div class="correction-quote-grid">
+                @foreach($procurementRequest->quotations as $quote)
+                    <label class="correction-quote-option">
+                        <input type="radio" name="proposed_quotation_id"
+                               value="{{ $quote->quotation_id }}"
+                               data-total-cents="{{ (int) round((float) $quote->total_amount * 100) }}"
+                               @checked((int)old('proposed_quotation_id', $procurementRequest->proposed_quotation_id) === (int)$quote->quotation_id)
+                               required>
+                        <strong>{{ $quote->vendor?->company_name ?? 'Vendor' }}</strong>
+                        <div class="amount">RM {{ number_format((float)$quote->total_amount,2) }}</div>
+                        <small>Warranty: {{ $quote->warranty_period }} months · Delivery: {{ $quote->delivery_lead_time }} days</small>
+                        <small>Payment terms: {{ $quote->payment_terms }}</small>
+                        @if((int)($aiRecommended?->quotation_id) === (int)$quote->quotation_id)
+                            <small><strong>Gemini recommended</strong></small>
+                        @endif
+                    </label>
+                @endforeach
+            </div>
+            @error('supporting_documents')
+                <div class="alert alert-error">{{ $message }}</div>
+            @enderror
+            <div class="higher-value-documents" id="correctionHigherDocuments">
+                <h4>Higher-value supplier documents</h4>
+                <p>Provide missing PDFs for all vendors before submitting corrections. All documents are kept private.</p>
+                @foreach($procurementRequest->quotations as $quote)
+                    <div style="border-top:1px solid #d4e0ef;padding-top:10px;margin-top:10px;">
+                        <strong>{{ $quote->vendor?->company_name ?? 'Vendor' }}</strong>
+                        <label>SSM Registration Certificate
+                            @if($quote->ssm_certificate_path)
+                                <a href="{{ route('procurement.supporting-document.show', [$quote, 'ssm_certificate']) }}" target="_blank" rel="noopener">View current PDF</a>
+                            @else <small>Not uploaded</small> @endif
+                            <input type="file" name="supporting_documents[{{ $quote->quotation_id }}][ssm_certificate]" accept="application/pdf,.pdf">
+                        </label>
+                        <label>MOF Registration Certificate
+                            @if($quote->mof_certificate_path)
+                                <a href="{{ route('procurement.supporting-document.show', [$quote, 'mof_certificate']) }}" target="_blank" rel="noopener">View current PDF</a>
+                            @else <small>Not uploaded</small> @endif
+                            <input type="file" name="supporting_documents[{{ $quote->quotation_id }}][mof_certificate]" accept="application/pdf,.pdf">
+                        </label>
+                        <label>Recent Bank Statement (at least one month)
+                            @if($quote->bank_statement_path)
+                                <a href="{{ route('procurement.supporting-document.show', [$quote, 'bank_statement']) }}" target="_blank" rel="noopener">View current PDF</a>
+                            @else <small>Not uploaded</small> @endif
+                            <input type="file" name="supporting_documents[{{ $quote->quotation_id }}][bank_statement]" accept="application/pdf,.pdf">
+                        </label>
+                    </div>
+                @endforeach
+            </div>
+            <label for="correctionJustification" class="form-label">Selection Justification <span class="required">*</span></label>
+            <textarea class="correction-justify" id="correctionJustification" name="selection_justification" maxlength="2000" required
+                      placeholder="Explain the proposed vendor selection using price, warranty, lead time and payment terms.">{{ old('selection_justification', $procurementRequest->selection_justification) }}</textarea>
+            <button type="submit" id="submitCorrectedToVerifier" class="correction-submit" @disabled(!$canSubmitCorrection)>
+                Submit Corrections to Verifier
+            </button>
+        </form>
+    </section>
+@endif
 
 @endsection
 
@@ -1830,9 +2021,30 @@ document.addEventListener('DOMContentLoaded', function () {
     const availableBudget =
         {{ (float) $availableBudget }};
 
+    const verifierCorrection =
+        @json($procurementRequest->request_status === 'Pending_Verifier_Edit');
+
     const directPurchaseLimit =
         50000;
 
+
+    const correctionProposalForm = document.getElementById('correctionProposalForm');
+    if (correctionProposalForm) {
+        const supportingSection = document.getElementById('correctionHigherDocuments');
+        const showForSelection = function () {
+            const selected = correctionProposalForm.querySelector('input[name="proposed_quotation_id"]:checked');
+            const estimated = {{ (int) round((float) $procurementRequest->estimated_amount * 100) }};
+            const quoted = selected ? Number(selected.dataset.totalCents) : 0;
+            const amount = Math.max(estimated, quoted);
+            supportingSection.classList.toggle('is-visible',
+                amount > {{ \App\Services\ProcurementValueClassifier::DELEGATED_LIMIT_CENTS }}
+                && amount <= {{ \App\Services\ProcurementValueClassifier::DIRECT_PURCHASE_LIMIT_CENTS }});
+        };
+        correctionProposalForm.querySelectorAll('input[name="proposed_quotation_id"]').forEach(radio => {
+            radio.addEventListener('change', showForSelection);
+        });
+        showForSelection();
+    }
 
     let itemIndex =
         {{ count($editItems) }};
@@ -1894,6 +2106,15 @@ document.addEventListener('DOMContentLoaded', function () {
             grandTotal.toFixed(2);
 
 
+        const provisionalCents = Math.max(
+            Math.round(grandTotal * 100),
+            {{ (int) round((float) ($procurementRequest->quotations->firstWhere('quotation_id', $procurementRequest->proposed_quotation_id)?->total_amount ?? 0) * 100) }}
+        );
+        const higher = provisionalCents > {{ \App\Services\ProcurementValueClassifier::DELEGATED_LIMIT_CENTS }}
+            && provisionalCents <= {{ \App\Services\ProcurementValueClassifier::DIRECT_PURCHASE_LIMIT_CENTS }};
+        document.querySelectorAll('[data-higher-documents]').forEach(section => {
+            section.classList.toggle('is-visible', higher);
+        });
         validateBudgetPreview(
             grandTotal
         );
@@ -1928,7 +2149,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
 
-        if (total > availableBudget) {
+        if (!verifierCorrection && total > availableBudget) {
 
             budgetMessage.classList.add(
                 'error'
@@ -2517,6 +2738,19 @@ document.addEventListener('DOMContentLoaded', function () {
                     </div>
 
                 </div>
+                <div class="higher-value-documents" data-higher-documents>
+                    <h4>Additional Supplier Documents (above RM20,000)</h4>
+                    <p>PDF only (max 5 MB each). Required for submission; optional while saving Draft.</p>
+                    <label>SSM Registration Certificate
+                        <input type="file" name="quotations[${quotationIndex}][ssm_certificate]" accept="application/pdf,.pdf">
+                    </label>
+                    <label>MOF Registration Certificate
+                        <input type="file" name="quotations[${quotationIndex}][mof_certificate]" accept="application/pdf,.pdf">
+                    </label>
+                    <label>Recent Bank Statement (at least one month)
+                        <input type="file" name="quotations[${quotationIndex}][bank_statement]" accept="application/pdf,.pdf">
+                    </label>
+                </div>
             `;
 
 
@@ -2530,6 +2764,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
 
             refreshVendorCards();
+            calculateTotals();
 
         }
     );
@@ -2602,7 +2837,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 ||
                 total > directPurchaseLimit
                 ||
-                total > availableBudget
+                (!verifierCorrection && total > availableBudget)
             ) {
 
                 event.preventDefault();
@@ -2615,7 +2850,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 true;
 
             submitButton.textContent =
-                'Resubmitting...';
+                verifierCorrection ? 'Saving Corrections...' : 'Resubmitting...';
 
         }
     );
@@ -2632,6 +2867,20 @@ document.addEventListener('DOMContentLoaded', function () {
     refreshVendorCards();
 
     calculateTotals();
+
+    // A vendor proposal must reflect the most recently saved correction.
+    const correctionProposalForm = document.getElementById('correctionProposalForm');
+    if (correctionProposalForm) {
+        let unsavedCorrectionInputs = false;
+        procurementEditForm.addEventListener('input', function () { unsavedCorrectionInputs = true; });
+        procurementEditForm.addEventListener('change', function () { unsavedCorrectionInputs = true; });
+        correctionProposalForm.addEventListener('submit', function (event) {
+            if (unsavedCorrectionInputs) {
+                event.preventDefault();
+                alert('Please save your corrections above before submitting the vendor proposal to Verifier.');
+            }
+        });
+    }
 
 });
 

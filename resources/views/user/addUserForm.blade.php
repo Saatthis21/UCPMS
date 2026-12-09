@@ -933,8 +933,9 @@
 
 
             <p>
-                Create a new PTJ Administrative Staff, Ketua Jabatan or
-                Bendahari account and assign the appropriate UCPMS access.
+                Register PTJ Administrative Staff, PTJ Verifier, Ketua Jabatan,
+                Finance Officer or Bendahari accounts and assign the appropriate
+                UCPMS access.
             </p>
 
         </div>
@@ -1495,12 +1496,32 @@
 
 
                                 <option
+                                    value="verifier"
+                                    @selected(old('role') === 'verifier')
+                                >
+                                    PTJ Verifier
+                                </option>
+
+
+                                <option
                                     value="kj"
                                     @selected(old('role') === 'kj')
                                 >
                                     Ketua Jabatan (KJ)
                                 </option>
 
+
+                                <option
+                                    value="finance_officer"
+                                    @selected(old('role') === 'finance_officer')
+                                >
+                                    Finance Officer
+                                </option>
+
+
+                                <option value="urus_setia" @selected(old('role') === 'urus_setia')>
+                                    Urus Setia Perolehan
+                                </option>
 
                                 <option
                                     value="bendahari"
@@ -1708,10 +1729,10 @@
                                 Role Assignment Rule
                             </strong>
 
-                            PTJ Administrative Staff and Ketua Jabatan must be
-                            assigned to a valid PTJ Department. Bendahari is a
-                            system-level role and therefore does not require a
-                            PTJ Department mapping.
+                            PTJ Administrative Staff, PTJ Verifier and Ketua Jabatan
+                            must be assigned to a valid PTJ Department.
+                            Finance Officer and Bendahari operate under Jabatan
+                            Bendahari and do not require PTJ Department mapping.
 
                         </div>
 
@@ -2207,8 +2228,9 @@ document.addEventListener('DOMContentLoaded', function () {
             selectedRole === 'ptj'
             ||
             selectedRole === 'kj'
+            ||
+            selectedRole === 'verifier'
         ) {
-
             ptjSelect.disabled =
                 false;
 
@@ -2221,14 +2243,16 @@ document.addEventListener('DOMContentLoaded', function () {
             ptjPlaceholder.textContent =
                 'Select PTJ Department';
 
-            ptjNoteText.textContent =
-                'PTJ Department is required for PTJ and KJ users.';
+           ptjNoteText.textContent =
+                 'PTJ Department is required for PTJ, KJ and Verifier users.';
 
 
         } else if (
             selectedRole === 'bendahari'
+            ||
+            selectedRole === 'finance_officer'
+            || selectedRole === 'urus_setia'
         ) {
-
             ptjSelect.value =
                 '';
 
@@ -2242,10 +2266,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 'none';
 
             ptjPlaceholder.textContent =
-                'Not Applicable for Bendahari';
+                'Not Applicable';
 
             ptjNoteText.textContent =
-                'Not Applicable — Bendahari is a system-level role.';
+                'PTJ Department is not required for Finance Officer, Urus Setia or Bendahari.';
 
 
         } else {
@@ -2286,13 +2310,12 @@ document.addEventListener('DOMContentLoaded', function () {
     updatePtjField();
 
 
-    @if (old('role') === 'ptj' || old('role') === 'kj')
+    @if (in_array(old('role'), ['ptj', 'kj', 'verifier'], true))
 
         ptjSelect.value =
             @json((string) old('ptj_id'));
 
     @endif
-
 
     /*
     |--------------------------------------------------------------------------

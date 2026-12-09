@@ -21,13 +21,15 @@ class AuthenticationTest extends TestCase
     {
         $user = User::factory()->create();
 
+        // UCPMS authenticates using Staff ID.
         $response = $this->post('/login', [
-            'email' => $user->email,
+            'staff_id' => $user->staff_id,
             'password' => 'password',
         ]);
 
-        $this->assertAuthenticated();
-        $response->assertRedirect(route('dashboard', absolute: false));
+        $this->assertAuthenticatedAs($user);
+
+       $response->assertRedirect('/admin/dashboard');
     }
 
     public function test_users_can_not_authenticate_with_invalid_password(): void
@@ -35,7 +37,7 @@ class AuthenticationTest extends TestCase
         $user = User::factory()->create();
 
         $this->post('/login', [
-            'email' => $user->email,
+            'staff_id' => $user->staff_id,
             'password' => 'wrong-password',
         ]);
 
@@ -46,9 +48,13 @@ class AuthenticationTest extends TestCase
     {
         $user = User::factory()->create();
 
-        $response = $this->actingAs($user)->post('/logout');
+        $response = $this
+            ->actingAs($user)
+            ->post('/logout');
 
         $this->assertGuest();
-        $response->assertRedirect('/');
+
+        // UCPMS redirects users to the login screen.
+        $response->assertRedirect(route('login'));
     }
 }

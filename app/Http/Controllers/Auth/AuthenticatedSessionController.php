@@ -31,11 +31,21 @@ class AuthenticatedSessionController extends Controller
         $user = Auth::user();
 
         switch ($user->role) {
+
             case 'ptj':
                 return redirect()->route('ptj.dashboard');
 
+            case 'verifier':
+                return redirect()->route('verifier.dashboard');
+
             case 'kj':
                 return redirect()->route('kj.dashboard');
+
+            case 'finance_officer':
+                return redirect()->route('finance_officer.dashboard');
+
+            case 'urus_setia':
+                return redirect()->route('urus_setia.jksh-b.index');
 
             case 'bendahari':
                 return redirect()->route('bendahari.dashboard');
@@ -44,7 +54,10 @@ class AuthenticatedSessionController extends Controller
                 return redirect()->route('admin.dashboard');
 
             default:
-                Auth::logout();
+                Auth::guard('web')->logout();
+
+                $request->session()->invalidate();
+                $request->session()->regenerateToken();
 
                 return redirect()->route('login')
                     ->withErrors([

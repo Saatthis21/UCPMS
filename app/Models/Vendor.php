@@ -12,6 +12,8 @@ class Vendor extends Model
 
     protected $fillable = [
         'company_name',
+        'vendor_code',
+        'vendor_address',
         'ssm_number',
         'mof_number',
         'bank_account',

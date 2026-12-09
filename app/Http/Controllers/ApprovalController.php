@@ -12,6 +12,11 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
+use App\Models\LocalOrder;
+use App\Models\JkshBDecision;
+use App\Services\ProcurementValueClassifier;
+use App\Services\LocalOrderDocument;
+use Illuminate\Support\Facades\Storage;
 
 class ApprovalController extends Controller
 {
@@ -190,7 +195,7 @@ class ApprovalController extends Controller
      * - Show the university-wide queue waiting for Bendahari review.
      * - Show Bendahari approvals completed during the current month.
      * - Show the total approved amount for those monthly approvals.
-     * - Show a searchable/filterable preview of the Approved_KJ queue.
+     * - Show a searchable/filterable preview of submitted JKSH B verification records.
      */
     public function bendahariDashboard(Request $request): View
     {
@@ -199,14 +204,13 @@ class ApprovalController extends Controller
         | Treasury Review Queue Count
         |--------------------------------------------------------------------------
         |
-        | Bendahari has university-wide scope. Any request with Approved_KJ is
-        | waiting for final Bendahari review.
+        | Bendahari has university-wide scope. Only submitted JKSH B records are pending independent Bendahari review.
         |
         */
 
         $pendingQueueCount = ProcurementRequest::where(
                 'request_status',
-                'Approved_KJ'
+                'Pending_JKSH_Verification'
             )
             ->count();
 
@@ -222,38 +226,19 @@ class ApprovalController extends Controller
         |
         */
 
-        $approvedRequestIds = Approval::where(
-                'approval_stage',
-                'Bendahari'
-            )
-            ->where(
-                'decision',
-                'Approved'
-            )
-            ->whereYear(
-                'created_at',
-                now()->year
-            )
-            ->whereMonth(
-                'created_at',
-                now()->month
-            )
-            ->distinct()
-            ->pluck('procurement_request_id');
+        // Verified official JKSH B approvals (not direct KJ RQ approvals).
+        $approvedJksh = JkshBDecision::query()
+            ->where('verification_status', 'Verified')
+            ->where('committee_decision', 'Approved')
+            ->whereYear('verified_at', now()->year)
+            ->whereMonth('verified_at', now()->month)
+            ->with('selectedQuotation')
+            ->get();
 
-
-        $approvedThisMonth =
-            $approvedRequestIds->count();
-
-
-        $approvedAmountThisMonth =
-            $approvedRequestIds->isEmpty()
-                ? 0
-                : (float) ProcurementRequest::whereIn(
-                    'procurement_request_id',
-                    $approvedRequestIds
-                )->sum('approved_amount');
-
+        $approvedThisMonth = $approvedJksh->count();
+        $approvedAmountThisMonth = $approvedJksh->sum(
+            fn ($decision) => (float) ($decision->selectedQuotation?->total_amount ?? 0)
+        );
 
         /*
         |--------------------------------------------------------------------------
@@ -314,7 +299,7 @@ class ApprovalController extends Controller
             ])
             ->where(
                 'request_status',
-                'Approved_KJ'
+                'Pending_JKSH_Verification'
             );
 
 
@@ -643,6 +628,30 @@ class ApprovalController extends Controller
 
             /*
             |--------------------------------------------------------------------------
+            | Lock PTJ proposal at KJ stage (new Verifier workflow)
+            |--------------------------------------------------------------------------
+            |
+            | For requests with a PTJ proposal, KJ may approve that quotation,
+            | reject the request, or return it for correction. KJ may not swap
+            | the quotation, even if someone changes the submitted form value.
+            | Older requests without proposed_quotation_id retain the existing
+            | manual selection behavior.
+            |
+            */
+
+            if (
+                $lockedRequest->proposed_quotation_id !== null
+                && (int) $validated['selected_quotation_id']
+                    !== (int) $lockedRequest->proposed_quotation_id
+            ) {
+                abort(
+                    422,
+                    'The KJ cannot change the PTJ proposed quotation. Return the request for correction if a different vendor is required.'
+                );
+            }
+
+            /*
+            |--------------------------------------------------------------------------
             | Validate selected quotation
             |--------------------------------------------------------------------------
             */
@@ -713,28 +722,36 @@ class ApprovalController extends Controller
 
             /*
             |--------------------------------------------------------------------------
-            | Replace estimated reservation with actual quotation amount
+            | Preserve the larger estimate / approved quotation reservation
             |--------------------------------------------------------------------------
             */
 
-            $newReservedAmount =
-                $reservedAmount
-                - $estimatedAmount
-                + $approvedAmount;
-
-            if ($newReservedAmount < 0) {
-                $newReservedAmount = 0;
-            }
+            $heldCents = ProcurementValueClassifier::cents(
+                $lockedRequest->budget_reservation_amount
+            );
+            $reservedCents = ProcurementValueClassifier::cents($reservedAmount);
+            $newHeldCents = ProcurementValueClassifier::routingCents(
+                $estimatedAmount,
+                $approvedAmount
+            );
 
             if (
-                ($usedAmount + $newReservedAmount)
-                > $allocatedAmount
+                $heldCents <= 0
+                || $reservedCents < $heldCents
+                || $newHeldCents > ProcurementValueClassifier::DIRECT_PURCHASE_LIMIT_CENTS
             ) {
-                abort(
-                    422,
-                    'Insufficient PTJ budget for the selected quotation.'
-                );
+                abort(422, 'The request budget reservation is inconsistent.');
             }
+
+            $newReservedCents = $reservedCents - $heldCents + $newHeldCents;
+            if (
+                ProcurementValueClassifier::cents($usedAmount) + $newReservedCents
+                > ProcurementValueClassifier::cents($allocatedAmount)
+            ) {
+                abort(422, 'Insufficient PTJ budget for the selected quotation.');
+            }
+
+            $newReservedAmount = $newReservedCents / 100;
 
             /*
             |--------------------------------------------------------------------------
@@ -749,6 +766,7 @@ class ApprovalController extends Controller
                 'approved_amount' =>
                     $approvedAmount,
 
+                'budget_reservation_amount' => $newHeldCents / 100,
                 'request_status' =>
                     'Approved_KJ',
             ]);
@@ -804,7 +822,7 @@ class ApprovalController extends Controller
                     'KJ Approved Procurement Request',
 
                 'description' =>
-                    'KJ approved the request and selected quotation ID '
+                    'KJ approved the request using quotation ID '
                     . $selectedQuotation->quotation_id
                     . ' with approved amount RM '
                     . number_format($approvedAmount, 2)
@@ -812,12 +830,16 @@ class ApprovalController extends Controller
             ]);
         });
 
+        $current = $procurementRequest->fresh();
+        $message = ProcurementValueClassifier::category(
+            $current->estimated_amount, $current->approved_amount
+        ) === 'higher'
+            ? 'Departmental RQ approved. The request is now available to Urus Setia Perolehan for JKSH B recording; LO generation remains blocked.'
+            : 'Procurement request approved successfully. Eligible requests can now proceed to Financial Officer LO preparation.';
+
         return redirect()
             ->route('kj.approvals.index')
-            ->with(
-                'success',
-                'Procurement request approved successfully and forwarded to Bendahari.'
-            );
+            ->with('success', $message);
     }
 
 
@@ -891,11 +913,18 @@ class ApprovalController extends Controller
                 );
             }
 
-            $newReservedAmount = max(
-                0,
-                (float) $budget->reserved_amount
-                - (float) $lockedRequest->estimated_amount
+            $heldCents = ProcurementValueClassifier::cents(
+                $lockedRequest->budget_reservation_amount
             );
+            $reservedCents = ProcurementValueClassifier::cents(
+                $budget->reserved_amount
+            );
+            abort_unless(
+                $heldCents > 0 && $reservedCents >= $heldCents,
+                422,
+                'The request budget reservation is inconsistent.'
+            );
+            $newReservedAmount = ($reservedCents - $heldCents) / 100;
 
             $budget->update([
                 'reserved_amount' =>
@@ -905,6 +934,7 @@ class ApprovalController extends Controller
             $lockedRequest->update([
                 'selected_quotation_id' => null,
                 'approved_amount' => null,
+                'budget_reservation_amount' => 0,
                 'request_status' => 'Rejected_KJ',
             ]);
 
@@ -1209,8 +1239,10 @@ class ApprovalController extends Controller
             'user',
             'ptjDepartment',
             'selectedQuotation.vendor',
+            'jkshBDecision.recorder',
+            'jkshBDecision.selectedQuotation.vendor',
         ])
-            ->where('request_status', 'Approved_KJ');
+            ->where('request_status', 'Pending_JKSH_Verification');
 
 
         /*
@@ -1340,63 +1372,49 @@ class ApprovalController extends Controller
     /**
      * Display procurement request for Bendahari review.
      */
-    public function bendahariShow(
-        ProcurementRequest $procurementRequest
-    ): View {
-        if (
-            $procurementRequest->request_status
-            !== 'Approved_KJ'
-        ) {
-            abort(
-                403,
-                'This procurement request is no longer pending Bendahari approval.'
-            );
-        }
-
+    /**
+     * The existing shared Bendahari approval review screen now displays
+     * only JKSH B records submitted by Urus Setia for independent verification.
+     */
+    public function bendahariShow(ProcurementRequest $procurementRequest): View
+    {
+        abort_unless(
+            $procurementRequest->request_status === 'Pending_JKSH_Verification'
+            && ProcurementValueClassifier::category(
+                $procurementRequest->estimated_amount,
+                $procurementRequest->approved_amount
+            ) === 'higher',
+            403,
+            'This request is not awaiting JKSH B verification.'
+        );
 
         $procurementRequest->load([
-            'user',
-            'ptjDepartment',
-            'items',
-            'quotations.vendor',
-            'selectedQuotation.vendor',
-            'aiRecommendation',
-            'approvals.user',
+            'user', 'ptjDepartment', 'items', 'quotations.vendor',
+            'selectedQuotation.vendor', 'aiRecommendation', 'approvals.user',
+            'jkshBDecision.recorder', 'jkshBDecision.selectedQuotation.vendor',
+            'jkshBDecision.verifier',
         ]);
 
+        abort_unless(
+            $procurementRequest->jkshBDecision
+            && $procurementRequest->jkshBDecision->verification_status === 'Pending',
+            409,
+            'The JKSH B decision record is unavailable or inconsistent.'
+        );
 
-        /*
-        |--------------------------------------------------------------------------
-        | Retrieve KJ Approval Record
-        |--------------------------------------------------------------------------
-        */
-
-        $kjApproval = $procurementRequest
-            ->approvals()
+        $kjApproval = $procurementRequest->approvals()
             ->where('approval_stage', 'KJ')
             ->where('decision', 'Approved')
-            ->latest('created_at')
-            ->first();
+            ->latest('created_at')->first();
 
-
-        return view(
-            'approval.approvalDetails',
-            [
-                'procurementRequest' =>
-                    $procurementRequest,
-
-                'approvalRole' =>
-                    'bendahari',
-
-                'kjApproval' =>
-                    $kjApproval,
-            ]
-        );
+        return view('approval.approvalDetails', [
+            'procurementRequest' => $procurementRequest,
+            'approvalRole' => 'bendahari',
+            'kjApproval' => $kjApproval,
+            'jkshBMode' => true,
+            'jkshBDecision' => $procurementRequest->jkshBDecision,
+        ]);
     }
-
-    /**
-     * Bendahari gives final approval to a KJ-approved request.
-     */
 
     public function bendahariApprove(
         ProcurementRequest $procurementRequest
@@ -1989,15 +2007,60 @@ public function bendahariHistory(Request $request): View
         ->withQueryString();
 
 
+    $jkshHistoryQuery = JkshBDecision::with([
+        'procurementRequest.ptjDepartment',
+        'procurementRequest.user',
+        'selectedQuotation.vendor',
+    ])->where('verified_by_user_id', $user->user_id)
+      ->where('verification_status', 'Verified');
+
+    if ($request->filled('decision') && in_array($request->decision, ['Approved', 'Rejected', 'Deferred'], true)) {
+        $jkshHistoryQuery->where('committee_decision', $request->decision);
+    }
+    if ($request->filled('search')) {
+        $term = trim((string) $request->search);
+        $jkshHistoryQuery->whereHas('procurementRequest', function ($q) use ($term) {
+            $q->where('request_title', 'like', '%' . $term . '%');
+            if (is_numeric($term)) $q->orWhere('procurement_request_id', (int) $term);
+        });
+    }
+    $jkshHistory = $jkshHistoryQuery->latest('verified_at')
+        ->paginate(10, ['*'], 'jksh_page')->withQueryString();
+
     return view(
         'approval.approvalHistory',
         [
             'approvals' => $approvals,
             'approvalRole' => 'bendahari',
+            'jkshHistory' => $jkshHistory,
         ]
     );
 }
 
+
+    /** Read-only record of a previously verified JKSH B decision. */
+    public function bendahariJkshHistoryDetails(ProcurementRequest $procurementRequest): View
+    {
+        $record = JkshBDecision::where('procurement_request_id', $procurementRequest->getKey())
+            ->where('verification_status', 'Verified')
+            ->where('verified_by_user_id', Auth::id())
+            ->firstOrFail();
+
+        $procurementRequest->load([
+            'user', 'ptjDepartment', 'items', 'quotations.vendor',
+            'selectedQuotation.vendor', 'aiRecommendation', 'approvals.user',
+            'jkshBDecision.recorder', 'jkshBDecision.selectedQuotation.vendor',
+            'jkshBDecision.verifier',
+        ]);
+
+        return view('approval.approvalDetails', [
+            'procurementRequest' => $procurementRequest,
+            'historyMode' => true,
+            'approvalRole' => 'bendahari',
+            'jkshBMode' => true,
+            'jkshBDecision' => $record,
+        ]);
+    }
 
     /**
      * Display details of a previous Bendahari decision.
@@ -2090,4 +2153,227 @@ public function bendahariHistory(Request $request): View
             );
         }
     }
+
+
+public function kjLocalOrders(): View
+{
+    $user = Auth::user();
+
+    abort_unless($user?->role === 'kj' && $user->ptj_id, 403);
+
+    $pendingLocalOrders = LocalOrder::query()
+        ->where('lo_status', 'Draft')
+        ->whereHas('procurementRequest', function ($query) use ($user) {
+            $query->where('ptj_id', $user->ptj_id)
+                ->where('request_status', 'Approved_KJ')
+                ->where('estimated_amount', '<=', ProcurementValueClassifier::DELEGATED_LIMIT_CENTS / 100)
+                ->where('approved_amount', '<=', ProcurementValueClassifier::DELEGATED_LIMIT_CENTS / 100);
+        })
+        ->with([
+            'procurementRequest.user',
+            'procurementRequest.ptjDepartment',
+            'selectedQuotation.vendor',
+        ])
+        ->latest('created_at')
+        ->paginate(10);
+
+    return view(
+        'approval.kjLocalOrders',
+        compact('pendingLocalOrders')
+    );
+}
+
+public function reviewLocalOrder(LocalOrder $localOrder): View
+{
+    $user = Auth::user();
+    abort_unless($user?->role === 'kj' && $user->ptj_id, 403);
+    $localOrder->load(['procurementRequest.ptjDepartment', 'selectedQuotation.vendor']);
+    $procurement = $localOrder->procurementRequest;
+    abort_unless($procurement && (int) $procurement->ptj_id === (int) $user->ptj_id, 403);
+    abort_unless($localOrder->lo_status === 'Draft'
+        && $procurement->request_status === 'Approved_KJ'
+        && ProcurementValueClassifier::isLowerValue($procurement->estimated_amount, $procurement->approved_amount ?? 0)
+        && (int) $localOrder->selected_quotation_id === (int) $procurement->selected_quotation_id
+        && ProcurementValueClassifier::cents($localOrder->total_amount) === ProcurementValueClassifier::cents($procurement->approved_amount), 409);
+    $signatureToken = $localOrder->document_details !== null
+        ? \App\Services\LocalOrderSignature::token($user, $localOrder) : null;
+    $reviewDetails = LocalOrderDocument::withPreparer($localOrder, $localOrder->document_details ?? []);
+    return view('approval.kjLocalOrderReview', compact('localOrder', 'procurement', 'signatureToken', 'reviewDetails'));
+}
+
+public function approveLocalOrder(
+    Request $request, LocalOrder $localOrder
+): RedirectResponse {
+
+    $user = Auth::user();
+
+    abort_unless($user?->role === 'kj' && $user->ptj_id, 403);
+
+    $newApprovedPath = null;
+    $oldDraftPath = null;
+    try {
+        DB::transaction(function () use ($localOrder, $user, $request, &$newApprovedPath, &$oldDraftPath) {
+
+            $requestId = $localOrder->procurement_request_id;
+
+            $procurement = ProcurementRequest::where(
+                'procurement_request_id',
+                $requestId
+            )->lockForUpdate()->firstOrFail();
+
+            abort_unless(
+                (int) $procurement->ptj_id === (int) $user->ptj_id,
+                403
+            );
+
+            abort_unless(
+                $procurement->request_status === 'Approved_KJ'
+                && ProcurementValueClassifier::isLowerValue(
+                    $procurement->estimated_amount,
+                    $procurement->approved_amount ?? 0
+                ),
+                409,
+                'This request is not awaiting delegated KJ LO approval.'
+            );
+
+            $lo = LocalOrder::where(
+                'local_order_id',
+                $localOrder->local_order_id
+            )->lockForUpdate()->firstOrFail();
+
+            abort_unless(
+                (int) $lo->procurement_request_id
+                    === (int) $procurement->procurement_request_id
+                && $lo->lo_status === 'Draft',
+                409,
+                'This LO is already processed or invalid.'
+            );
+
+            $approvedCents = (int) round(
+                (float) $procurement->approved_amount * 100
+            );
+
+            abort_unless(
+                (int) $lo->selected_quotation_id
+                    === (int) $procurement->selected_quotation_id
+                && (int) round((float) $lo->total_amount * 100)
+                    === $approvedCents,
+                422,
+                'The LO does not match the KJ-approved quotation.'
+            );
+
+            $budget = PtjBudget::where(
+                'ptj_id',
+                $procurement->ptj_id
+            )
+            ->where('budget_year', now()->year)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+            $reservedCents = (int) round(
+                (float) $budget->reserved_amount * 100
+            );
+
+            $usedCents = (int) round(
+                (float) $budget->used_amount * 100
+            );
+
+            $allocatedCents = (int) round(
+                (float) $budget->allocated_amount * 100
+            );
+
+            $heldCents = ProcurementValueClassifier::cents(
+                $procurement->budget_reservation_amount
+            );
+
+            abort_unless(
+                $heldCents >= $approvedCents && $reservedCents >= $heldCents,
+                422,
+                'Insufficient reserved budget for LO approval.'
+            );
+
+            // Release the ENTIRE held amount; consume only the approved quotation.
+            $newReserved = $reservedCents - $heldCents;
+            $newUsed = $usedCents + $approvedCents;
+
+            abort_unless(
+                $newReserved + $newUsed <= $allocatedCents,
+                422,
+                'The LO exceeds the allocated departmental budget.'
+            );
+
+            // Only Phase 1 drafts contain the durable item snapshot needed for safe signing.
+            abort_unless($lo->document_details !== null, 409,
+                'This earlier draft does not contain the stored itemization required for electronic signing. It must be reviewed and re-prepared before signing.');
+            abort_unless(LocalOrderDocument::disk($lo->lo_file_path) === 'local'
+                && str_starts_with($lo->lo_file_path, 'local_orders/lower_value/')
+                && str_ends_with($lo->lo_file_path, '.draft.pdf'), 409,
+                'The Draft LO PDF path is invalid.');
+            $disk = Storage::disk('local');
+            $oldDraftPath = $lo->lo_file_path;
+            abort_unless($disk->exists($oldDraftPath), 409, 'The Draft LO PDF is missing.');
+            $items = LocalOrderDocument::storedItems($lo);
+            LocalOrderDocument::validateItems($items, $procurement);
+            $authorization = \App\Services\LocalOrderSignature::confirm($request, $user, $lo);
+            $details = LocalOrderDocument::withPreparer($lo, $lo->document_details);
+            $details['signature_profile'] = null;
+            $pdfContents = LocalOrderDocument::render(
+                $details, $items, $lo->lo_number, $lo->lo_date->toDateString(),
+                $lo->required_delivery_date?->toDateString(), $approvedCents, $authorization
+            );
+            $details['authorization'] = \App\Services\LocalOrderSignature::documentMetadata($authorization, $pdfContents);
+            $newApprovedPath = substr($oldDraftPath, 0, -strlen('.draft.pdf')) . '.approved.pdf';
+            if (!$disk->put($newApprovedPath, $pdfContents)) {
+                throw new \RuntimeException('Unable to securely store the authorized LO PDF.');
+            }
+
+            // One conversion: reserved budget -> used budget.
+            $budget->update([
+                'reserved_amount' => $newReserved / 100,
+                'used_amount' => $newUsed / 100,
+            ]);
+
+            $lo->update([
+                'lo_status' => 'Generated',
+                'lo_file_path' => $newApprovedPath,
+                'document_details' => $details,
+            ]);
+
+            $procurement->update([
+                'request_status' => 'LO_Generated',
+                'budget_reservation_amount' => 0,
+            ]);
+
+            AuditLog::create([
+                'procurement_request_id' =>
+                    $procurement->procurement_request_id,
+                'user_id' => $user->user_id,
+                'action' => 'KJ Approved Local Order',
+                'description' =>
+                    'KJ approved and electronically signed Local Order '
+                    . $lo->lo_number
+                    . ' at ' . $authorization['signed_at'] . '. Signature SHA-256: ' . $authorization['signature_sha256'] . '.'
+                    . ' separately from the RQ. Approved amount RM '
+                    . number_format($approvedCents / 100, 2)
+                    . ' converted from reserved to used budget.',
+            ]);
+        });
+    } catch (\Throwable $exception) {
+        if ($newApprovedPath !== null) {
+            Storage::disk('local')->delete($newApprovedPath);
+        }
+        throw $exception;
+    }
+    if ($oldDraftPath !== null && $newApprovedPath !== null) {
+        Storage::disk('local')->delete($oldDraftPath);
+    }
+
+    return redirect()
+        ->route('kj.lo.index')
+        ->with(
+            'success',
+            'Local Order approved and signed successfully. PTJ can now access the LO.'
+        );
+}
+
 }

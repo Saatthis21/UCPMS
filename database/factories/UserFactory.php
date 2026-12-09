@@ -12,29 +12,38 @@ use Illuminate\Support\Str;
  */
 class UserFactory extends Factory
 {
-    /**
-     * The current password being used by the factory.
-     */
     protected static ?string $password;
 
     /**
-     * Define the model's default state.
-     *
-     * @return array<string, mixed>
+     * Generate a test user using UCPMS fields.
      */
     public function definition(): array
     {
         return [
-            'name' => fake()->name(),
+            'ptj_id' => null,
+
+            'staff_id' => 'TST' . fake()->unique()->numerify('#######'),
+
+            'user_name' => fake()->name(),
+
             'email' => fake()->unique()->safeEmail(),
+
+            'user_phone_number' => '01' . fake()->numerify('########'),
+
+            'role' => 'Admin',
+
+            'is_active' => true,
+
             'email_verified_at' => now(),
+
             'password' => static::$password ??= Hash::make('password'),
+
             'remember_token' => Str::random(10),
         ];
     }
 
     /**
-     * Indicate that the model's email address should be unverified.
+     * Create a user with an unverified email.
      */
     public function unverified(): static
     {

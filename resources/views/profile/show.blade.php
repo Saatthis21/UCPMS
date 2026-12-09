@@ -181,7 +181,7 @@
 <div class="profile-header">
 
     <div class="profile-breadcrumb">
-        <a href="{{ route($user->role . '.dashboard') }}">
+        <a href="{{ route('dashboard') }}">
             Dashboard
         </a>
         &nbsp;›&nbsp; Profile
@@ -304,4 +304,14 @@
 
 </div>
 
+@if(\App\Services\LocalOrderSignature::allowed($user))
+    @include('profile.partials.electronic-signature')
+@endif
+
+@endsection
+
+@section('page-script')
+    @if(\App\Services\LocalOrderSignature::allowed($user))
+        @include('profile.partials.electronic-signature-script')
+    @endif
 @endsection
