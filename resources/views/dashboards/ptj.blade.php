@@ -440,7 +440,7 @@
         </div>
 
         <div class="summary-subtext">
-            Pending KJ or Bendahari approval
+            Awaiting verification, procurement or LO approval
         </div>
 
     </div>
@@ -501,7 +501,7 @@
                     'all' => 'All',
                     'draft' => 'Draft',
                     'pending-kj' => 'Pending KJ Approval',
-                    'pending-bendahari' => 'Pending Bendahari Approval',
+                    'pending-bendahari' => 'After KJ Approval',
                     'update' => 'Update Request',
                 ];
             @endphp
@@ -612,8 +612,22 @@
                         <td>
                             <span class="status-badge" style="{{ $statusStyle }}">
                                 <span class="status-dot" style="background:currentColor;"></span>
-                                {{ $statusLabels[$procurementRequest->request_status]
-                                    ?? str_replace('_', ' ', $procurementRequest->request_status) }}
+                                @if($procurementRequest->request_status === 'Approved_KJ'
+                                    && \App\Services\ProcurementValueClassifier::category(
+                                        $procurementRequest->estimated_amount,
+                                        $procurementRequest->approved_amount
+                                    ) === 'higher')
+                                    KJ Approved — Awaiting JKSH B Decision
+                                @elseif($procurementRequest->request_status === 'Approved_KJ')
+                                    @if($procurementRequest->localOrder?->lo_status === 'Draft')
+                                        Draft LO — Pending KJ LO Approval
+                                    @else
+                                        KJ Approved — Awaiting LO Preparation
+                                    @endif
+                                @else
+                                    {{ $statusLabels[$procurementRequest->request_status]
+                                        ?? str_replace('_', ' ', $procurementRequest->request_status) }}
+                                @endif
                             </span>
                         </td>
 

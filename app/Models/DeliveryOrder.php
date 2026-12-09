@@ -20,11 +20,17 @@ class DeliveryOrder extends Model
         'vendor_rating',
         'delivery_comments',
         'delivery_order_status',
+        'voucher_details',
+        'voucher_file_path',
+        'payment_evidence_path',
+        'paid_at',
     ];
 
     protected $casts = [
         'delivery_date' => 'date',
         'vendor_rating' => 'integer',
+        'voucher_details' => 'array',
+        'paid_at' => 'datetime',
     ];
 
     public function localOrder(): BelongsTo

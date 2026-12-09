@@ -595,8 +595,29 @@
         ],
 
         'Approved_KJ' => [
-            'label' => 'Pending Bendahari Approval',
+            'label' => 'KJ Approved — Awaiting LO Preparation',
             'class' => 'status-primary',
+        ],
+
+        'Pending_JKSH_Verification' => [
+            'label' => 'JKSH B — Awaiting Bendahari Verification',
+            'class' => 'status-warning',
+        ],
+        'Pending_JKSH_Correction' => [
+            'label' => 'JKSH B — Urus Setia Correction',
+            'class' => 'status-warning',
+        ],
+        'Approved_JKSH' => [
+            'label' => 'JKSH B Verified — LO Authorization Pending',
+            'class' => 'status-success',
+        ],
+        'Rejected_JKSH' => [
+            'label' => 'Rejected by JKSH B',
+            'class' => 'status-danger',
+        ],
+        'Deferred_JKSH' => [
+            'label' => 'Deferred by JKSH B',
+            'class' => 'status-warning',
         ],
 
         'Rejected_KJ' => [
@@ -813,7 +834,7 @@
                 href="{{ route('ptj.procurement.index', ['status' => 'pending-bendahari']) }}"
                 class="filter-tab {{ $status === 'pending-bendahari' ? 'active' : '' }}"
             >
-                Pending Bendahari Approval
+                After KJ Approval
             </a>
 
             <a
@@ -916,6 +937,21 @@
                                 'label' => $procurementRequest->request_status,
                                 'class' => 'status-neutral',
                             ];
+                        if ($procurementRequest->request_status === 'Approved_KJ') {
+                            $isHigherValue = \App\Services\ProcurementValueClassifier::category(
+                                $procurementRequest->estimated_amount,
+                                $procurementRequest->approved_amount
+                            ) === 'higher';
+
+                            $displayStatus = [
+                                'label' => $isHigherValue
+                                    ? 'KJ Approved — Awaiting JKSH B Record'
+                                    : ($procurementRequest->localOrder?->lo_status === 'Draft'
+                                        ? 'Draft LO — Pending KJ LO Approval'
+                                        : 'KJ Approved — Awaiting LO Preparation'),
+                                'class' => 'status-primary',
+                            ];
+                        }
 
                     @endphp
 
@@ -1022,8 +1058,35 @@
                                 </a>
 
 
+                                {{-- Continue Draft: Evaluate Quotations and Submit to Verifier --}}
+                                @if ($procurementRequest->request_status === 'Draft')
+
+                                    <a
+                                        href="{{ route(
+                                            'ptj.procurement.evaluate',
+                                            $procurementRequest->procurement_request_id
+                                        ) }}"
+                                        class="action-button"
+                                        style="
+                                            background: var(--primary);
+                                            color: #ffffff;
+                                            border-color: var(--primary);
+                                        "
+                                        title="Evaluate Quotations and Submit to Verifier"
+                                    >
+                                        Evaluate &amp; Submit
+                                    </a>
+
+                                @endif
+
+
+
                                 {{-- B4: Edit and Resubmit --}}
-                                @if ($procurementRequest->request_status === 'Pending_Edit')
+                                @if (in_array(
+                                    $procurementRequest->request_status,
+                                    ['Pending_Edit', 'Pending_Verifier_Edit'],
+                                    true
+                                ))
 
                                     <a
                                         href="{{ route(

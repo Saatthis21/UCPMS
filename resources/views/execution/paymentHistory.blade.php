@@ -585,6 +585,10 @@
 
 @section('content')
 
+@if (session('success'))
+    <div role="status" style="background:#e5f5ec;color:#166a45;padding:14px;border-radius:10px;margin-bottom:14px;">{{ session('success') }}</div>
+@endif
+
 
 <div class="page-heading">
 
@@ -732,7 +736,7 @@
                 name="search"
                 value="{{ $search }}"
                 class="search-input"
-                placeholder="Search request, LO, DO, vendor or PTJ..."
+                placeholder="Search request, LO, DO, voucher or vendor..."
             >
 
             <button
@@ -819,6 +823,13 @@
                             <div class="sub-value">
                                 {{ $localOrder->lo_number }}
                             </div>
+                            <div class="sub-value">
+                                @if ($payment->voucher_file_path)
+                                    Voucher: {{ $payment->voucher_details['number'] }}
+                                @else
+                                    Voucher: Not recorded
+                                @endif
+                            </div>
 
                         </td>
 
@@ -889,8 +900,7 @@
                             <div class="main-value">
 
                                 {{
-                                    $payment
-                                        ->updated_at
+                                    ($payment->paid_at ?? $payment->updated_at)
                                         ->format(
                                             'd M Y, h:i A'
                                         )

@@ -473,7 +473,7 @@
 
     <div class="profile-breadcrumb">
 
-        <a href="{{ route($user->role . '.dashboard') }}">
+        <a href="{{ route('dashboard') }}">
             Dashboard
         </a>
 

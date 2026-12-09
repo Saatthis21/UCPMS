@@ -6,6 +6,10 @@ use App\Http\Controllers\ApprovalController;
 use App\Http\Controllers\ExecutionController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\VerifierController;
+use App\Http\Controllers\SupportingDocumentController;
+use App\Http\Controllers\JkshBController;
+use App\Models\LocalOrder;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -18,14 +22,12 @@ Route::get('/', function () {
     return view('welcome');
 });
 
-
 /*
 |--------------------------------------------------------------------------
 | General Authenticated Dashboard Route
 |--------------------------------------------------------------------------
 |
-| This acts as a fallback. If anything sends the user to /dashboard,
-| the system checks the stored role and redirects to the correct dashboard.
+| Redirect users to the correct dashboard based on their role.
 |
 */
 
@@ -35,7 +37,10 @@ Route::get('/dashboard', function () {
 
     return match ($user->role) {
         'ptj' => redirect()->route('ptj.dashboard'),
+        'verifier' => redirect()->route('verifier.dashboard'),
         'kj' => redirect()->route('kj.dashboard'),
+        'finance_officer' => redirect()->route('finance_officer.dashboard'),
+        'urus_setia' => redirect()->route('urus_setia.jksh-b.index'),
         'bendahari' => redirect()->route('bendahari.dashboard'),
         'admin' => redirect()->route('admin.dashboard'),
         default => abort(403, 'Invalid user role.'),
@@ -62,6 +67,26 @@ Route::middleware(['auth', 'role:ptj'])->group(function () {
 
 /*
 |--------------------------------------------------------------------------
+| NEW: PTJ Verifier Dashboard
+|--------------------------------------------------------------------------
+|
+| Only users with the verifier role can access this dashboard.
+| Procurement verification functions will be implemented later.
+|
+*/
+
+Route::middleware(['auth', 'role:verifier'])->group(function () {
+
+    Route::view(
+        '/verifier/dashboard',
+        'dashboards.verifier'
+    )->name('verifier.dashboard');
+
+});
+
+
+/*
+|--------------------------------------------------------------------------
 | Ketua Jabatan Dashboard
 |--------------------------------------------------------------------------
 */
@@ -74,6 +99,24 @@ Route::middleware(['auth', 'role:kj'])->group(function () {
     )->name('kj.dashboard');
 
 });
+
+
+/*
+|--------------------------------------------------------------------------
+| NEW: Finance Officer Dashboard
+|--------------------------------------------------------------------------
+|
+| Only users with the finance_officer role can access this dashboard.
+| Local Order preparation functions will be implemented later.
+|
+*/
+
+Route::middleware(['auth', 'role:finance_officer'])
+    ->get(
+        '/finance-officer/dashboard',
+        fn () => view('dashboards.financeOfficer')
+    )
+    ->name('finance_officer.dashboard');
 
 
 /*
@@ -91,6 +134,7 @@ Route::middleware(['auth', 'role:bendahari'])->group(function () {
 
 });
 
+
 /*
 |--------------------------------------------------------------------------
 | System Administrator Dashboard
@@ -106,6 +150,7 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
 
 });
 
+
 /*
 |--------------------------------------------------------------------------
 | Module 1: Manage Profile
@@ -115,20 +160,45 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
 Route::middleware('auth')->group(function () {
 
     // View profile
-    Route::get('/profile', [ProfileController::class, 'show'])
-        ->name('profile.show');
-
+    Route::get(
+        '/profile',
+        [ProfileController::class, 'show']
+    )->name('profile.show');
 
     // Edit profile
-    Route::get('/profile/edit', [ProfileController::class, 'edit'])
-        ->name('profile.edit');
-
+    Route::get(
+        '/profile/edit',
+        [ProfileController::class, 'edit']
+    )->name('profile.edit');
 
     // Save profile changes
-    Route::patch('/profile', [ProfileController::class, 'update'])
-        ->name('profile.update');
+    Route::patch(
+        '/profile',
+        [ProfileController::class, 'update']
+    )->name('profile.update');
 
 });
+
+
+// Personal signatures are accessible only to their authenticated owner.
+Route::middleware(['auth', 'role:kj,bendahari'])->group(function () {
+    Route::get('/profile/electronic-signature', [\App\Http\Controllers\ElectronicSignatureController::class, 'show'])->name('profile.signature.show');
+    Route::post('/profile/electronic-signature', [\App\Http\Controllers\ElectronicSignatureController::class, 'store'])->name('profile.signature.store');
+});
+
+/*
+|--------------------------------------------------------------------------
+| Protected supplier evidence (Part 2A)
+|--------------------------------------------------------------------------
+| Uploaded SSM, MOF and bank-statement PDFs are never served from public disk.
+*/
+Route::middleware(['auth', 'role:ptj,verifier,kj,urus_setia,bendahari'])
+    ->get(
+        '/procurement-supporting-documents/{vendorQuotation}/{document}',
+        [SupportingDocumentController::class, 'show']
+    )
+    ->where('document', 'ssm_certificate|mof_certificate|bank_statement')
+    ->name('procurement.supporting-document.show');
 
 /*
 |--------------------------------------------------------------------------
@@ -150,13 +220,11 @@ Route::middleware(['auth', 'role:ptj'])
             [ProcurementController::class, 'index']
         )->name('index');
 
-
         // B2: New Procurement Request Form
         Route::get(
             '/create',
             [ProcurementController::class, 'create']
         )->name('create');
-
 
         // B2: Submit New Procurement Request
         Route::post(
@@ -164,13 +232,11 @@ Route::middleware(['auth', 'role:ptj'])
             [ProcurementController::class, 'store']
         )->name('store');
 
-
         // B3: View Request Details
         Route::get(
             '/{procurementRequest}',
             [ProcurementController::class, 'show']
         )->name('show');
-
 
         // B4: Edit Returned Request
         Route::get(
@@ -178,16 +244,88 @@ Route::middleware(['auth', 'role:ptj'])
             [ProcurementController::class, 'edit']
         )->name('edit');
 
-
         // B4: Update and Resubmit
         Route::put(
             '/{procurementRequest}',
             [ProcurementController::class, 'update']
         )->name('update');
 
+
+        // Stage 2: PTJ Quotation Evaluation
+        Route::get(
+            '/{procurementRequest}/evaluate',
+            [ProcurementController::class, 'evaluateQuotations']
+        )->name('evaluate');
+
+        // Stage 2: Save PTJ Proposed Vendor
+        Route::post(
+            '/{procurementRequest}/proposal',
+            [ProcurementController::class, 'saveProposedQuotation']
+        )->name('proposal.save');
+
+
+        // Stage 2: Submit Draft Request to PTJ Verifier
+        Route::post(
+            '/{procurementRequest}/submit-verifier',
+            [ProcurementController::class, 'submitToVerifier']
+        )->name('submit-verifier');
+
+
+
     });
 
-    /*
+
+
+/*
+|--------------------------------------------------------------------------
+| MODULE 4 — MANAGE APPROVAL
+| PTJ Verifier Approval Workflow
+|--------------------------------------------------------------------------
+|
+| Verifier can:
+| 1. View pending verification requests.
+| 2. Review procurement request details.
+| 3. Verify and forward to KJ.
+| 4. Return request to PTJ for correction.
+|
+*/
+
+Route::middleware(['auth', 'role:verifier'])
+    ->prefix('verifier/approvals')
+    ->name('verifier.approvals.')
+    ->group(function () {
+
+        // Pending Verification List
+        Route::get(
+            '/',
+            [VerifierController::class, 'index']
+        )->name('index');
+
+        // Review Procurement Request
+        Route::get(
+            '/{procurementRequest}',
+            [VerifierController::class, 'show']
+        )->name('show');
+
+        // Verify and Forward to KJ
+        Route::post(
+            '/{procurementRequest}/forward',
+            [VerifierController::class, 'forward']
+        )->name('forward');
+
+        // Return to PTJ for Correction
+        Route::post(
+            '/{procurementRequest}/return',
+            [VerifierController::class, 'returnForCorrection']
+        )->name('return');
+
+    });
+
+
+
+
+
+/*
 |--------------------------------------------------------------------------
 | Module 4: Manage Approval
 |--------------------------------------------------------------------------
@@ -207,13 +345,11 @@ Route::middleware(['auth', 'role:kj'])
             [ApprovalController::class, 'index']
         )->name('index');
 
-
         // B3: Approval History
         Route::get(
             '/history',
             [ApprovalController::class, 'history']
         )->name('history');
-
 
         // B3: Approval History Details
         Route::get(
@@ -221,13 +357,11 @@ Route::middleware(['auth', 'role:kj'])
             [ApprovalController::class, 'historyDetails']
         )->name('history.details');
 
-
         // B1: Review Request
         Route::get(
             '/{procurementRequest}',
             [ApprovalController::class, 'show']
         )->name('show');
-
 
         // B2: Approve
         Route::post(
@@ -235,13 +369,11 @@ Route::middleware(['auth', 'role:kj'])
             [ApprovalController::class, 'approve']
         )->name('approve');
 
-
         // A1: Reject
         Route::post(
             '/{procurementRequest}/reject',
             [ApprovalController::class, 'reject']
         )->name('reject');
-
 
         // A2: Return for Edit
         Route::post(
@@ -249,10 +381,22 @@ Route::middleware(['auth', 'role:kj'])
             [ApprovalController::class, 'returnForEdit']
         )->name('return-edit');
 
+
+
+
+
+        
+
     });
 
-    // Phase b: Benmdahari Review & Decision
-    Route::middleware(['auth', 'role:bendahari'])
+
+/*
+|--------------------------------------------------------------------------
+| Module 4: Bendahari Review & Decision
+|--------------------------------------------------------------------------
+*/
+
+Route::middleware(['auth', 'role:bendahari'])
     ->prefix('bendahari/approvals')
     ->name('bendahari.approvals.')
     ->group(function () {
@@ -279,21 +423,72 @@ Route::middleware(['auth', 'role:kj'])
 
         Route::post(
             '/{procurementRequest}/approve',
-            [ApprovalController::class, 'bendahariApprove']
+            fn () => abort(409, 'The old Bendahari RQ approval workflow is disabled pending revised procurement routing.')
         )->name('approve');
 
         Route::post(
             '/{procurementRequest}/reject',
-            [ApprovalController::class, 'bendahariReject']
+            fn () => abort(409, 'The old Bendahari RQ decision workflow is disabled pending revised procurement routing.')
         )->name('reject');
+
+        // JKSH B verification/return are NOT the old direct RQ approve/reject actions.
+        Route::post(
+            '/{procurementRequest}/verify-jksh',
+            [JkshBController::class, 'verify']
+        )->name('jksh.verify');
+
+        Route::post(
+            '/{procurementRequest}/return-jksh',
+            [JkshBController::class, 'returnForCorrection']
+        )->name('jksh.return');
+
+        // Use the same shared Bendahari approvalDetails view in read-only mode.
+        Route::get(
+            '/jksh-history/{procurementRequest}',
+            [ApprovalController::class, 'bendahariJkshHistoryDetails']
+        )->name('jksh.history.details');
+
     });
 
-    /*
+
+/*
 |--------------------------------------------------------------------------
-| Module 5: Manage Order Execution
+| Module 4: JKSH B (higher-value Direct Purchase ONLY)
+| The existing <= RM20k Finance Officer / KJ LO routing stays unchanged.
+|--------------------------------------------------------------------------
+*/
+Route::middleware(['auth', 'role:urus_setia'])
+    ->prefix('urus-setia/jksh-b')
+    ->name('urus_setia.jksh-b.')
+    ->group(function () {
+        Route::get('/', [JkshBController::class, 'secretaryIndex'])->name('index');
+        Route::get('/{procurementRequest}', [JkshBController::class, 'show'])->name('show');
+        Route::post('/{procurementRequest}/record', [JkshBController::class, 'store'])->name('record');
+    });
+
+// Compatibility: older /bendahari/jksh-b bookmarks use the existing approval UI.
+Route::middleware(['auth', 'role:bendahari'])
+    ->get('/bendahari/jksh-b', [JkshBController::class, 'bendahariIndex'])
+    ->name('bendahari.jksh-b.index');
+
+// File routes protected by the same role AND higher-value request checks.
+Route::middleware(['auth', 'role:urus_setia,bendahari'])
+    ->prefix('jksh-b/documents')
+    ->name('jksh-b.documents.')
+    ->group(function () {
+        Route::get('/{procurementRequest}/evidence', [JkshBController::class, 'evidence'])->name('evidence');
+        Route::get('/{procurementRequest}/quotation/{vendorQuotation}', [JkshBController::class, 'quotation'])
+            ->name('quotation');
+    });
+
+/*
+|--------------------------------------------------------------------------
+| Module 5A: Manage Order Execution
 |--------------------------------------------------------------------------
 |
-| Phase A: PTJ Active Orders and Local Order Generation
+| PTJ Active Orders and Local Order Generation
+| Existing functionality preserved for now.
+| LO responsibility will be changed in a later stage.
 |
 */
 
@@ -308,20 +503,17 @@ Route::middleware(['auth', 'role:ptj'])
             [ExecutionController::class, 'activeOrders']
         )->name('index');
 
-
-        // B1: Open Draft Local Order
+        // Legacy PTJ LO preparation is disabled.
         Route::get(
             '/{procurementRequest}/draft-lo',
-            [ExecutionController::class, 'draftLO']
+            fn () => abort(403, 'Only authorized Finance Officers can prepare Local Orders.')
         )->name('draft-lo');
 
-
-        // B1: Generate Official Local Order
+        // Legacy PTJ LO generation is disabled.
         Route::post(
             '/{procurementRequest}/generate-lo',
-            [ExecutionController::class, 'generateLO']
+            fn () => abort(403, 'Only authorized Finance Officers can generate Local Orders.')
         )->name('generate-lo');
-
 
         // View Generated Local Order Document
         Route::get(
@@ -329,23 +521,21 @@ Route::middleware(['auth', 'role:ptj'])
             [ExecutionController::class, 'showLocalOrder']
         )->name('local-order');
 
-               // View Delivery Order PDF (PTJ own order)
+        // View Delivery Order PDF
         Route::get(
             '/delivery-order/{deliveryOrder}',
             [ExecutionController::class, 'viewMyDeliveryOrder']
         )->name('delivery-order');
 
-
-        // View Vendor Invoice PDF (PTJ own order)
+        // View Vendor Invoice PDF
         Route::get(
             '/invoice/{deliveryOrder}',
             [ExecutionController::class, 'viewMyInvoice']
         )->name('invoice');
 
-        
         /*
         |--------------------------------------------------------------------------
-        | Module 5B - Confirm Delivery
+        | Module 5B: Confirm Delivery
         |--------------------------------------------------------------------------
         */
 
@@ -354,228 +544,230 @@ Route::middleware(['auth', 'role:ptj'])
             [ExecutionController::class, 'confirmDelivery']
         )->name('confirm-delivery');
 
-
         Route::post(
             '/local-order/{localOrder}/confirm-delivery',
             [ExecutionController::class, 'storeDelivery']
         )->name('store-delivery');
 
-          });
+    });
 
 
+/*
+|--------------------------------------------------------------------------
+| Module 5C: Bendahari Payment Processing
+|--------------------------------------------------------------------------
+|
+| Existing payment-status simulation is preserved.
+|
+*/
 
-        /*
-        |--------------------------------------------------------------------------
-        | Bendahari - Payment Processing
-        |--------------------------------------------------------------------------
-        |
-        | Manage Order Execution:
-        | View pending payments, review delivery documents and simulate
-        | completion of the external payment process.
-        |
-        */
+Route::middleware(['auth', 'role:bendahari'])
+    ->prefix('bendahari/payments')
+    ->name('bendahari.payments.')
+    ->group(function () {
 
-        Route::middleware(['auth', 'role:bendahari'])
-            ->prefix('bendahari/payments')
-            ->name('bendahari.payments.')
-            ->group(function () {
+        // Pending Payments
+        Route::get(
+            '/',
+            [ExecutionController::class, 'pendingPayments']
+        )->name('index');
 
-                /*
-                |--------------------------------------------------------------------------
-                | Pending Payments
-                |--------------------------------------------------------------------------
-                */
+        // Keep /history before /{deliveryOrder}
+        Route::get(
+            '/history',
+            [ExecutionController::class, 'paymentHistory']
+        )->name('history');
 
-                Route::get(
-                    '/',
-                    [ExecutionController::class, 'pendingPayments']
-                )->name('index');
+        // Payment Details
+        Route::get(
+            '/{deliveryOrder}',
+            [ExecutionController::class, 'paymentDetails']
+        )->name('show');
 
+        // Mark as Paid
+        Route::post(
+            '/{deliveryOrder}/mark-paid',
+            [ExecutionController::class, 'markAsPaid']
+        )->name('mark-paid');
 
-                /*
-                |--------------------------------------------------------------------------
-                | Payment History
-                |--------------------------------------------------------------------------
-                |
-                | IMPORTANT:
-                | Keep /history BEFORE /{deliveryOrder}.
-                | Otherwise Laravel may interpret "history" as a deliveryOrder ID.
-                |
-                */
+        // Payment voucher and simulated payment evidence (Bendahari only)
+        Route::post('/{deliveryOrder}/voucher/generate', [ExecutionController::class, 'generatePaymentVoucher'])->name('voucher.generate');
+        Route::get('/{deliveryOrder}/voucher', [ExecutionController::class, 'viewPaymentVoucher'])->name('voucher.view');
+        Route::get('/{deliveryOrder}/voucher/download', [ExecutionController::class, 'downloadPaymentVoucher'])->name('voucher.download');
+        Route::post('/{deliveryOrder}/evidence', [ExecutionController::class, 'uploadPaymentEvidence'])->name('evidence.upload');
+        Route::get('/{deliveryOrder}/evidence', [ExecutionController::class, 'viewPaymentEvidence'])->name('evidence.view');
 
-                Route::get(
-                    '/history',
-                    [ExecutionController::class, 'paymentHistory']
-                )->name('history');
+        // View Local Order
+        Route::get(
+            '/{deliveryOrder}/local-order',
+            [ExecutionController::class, 'viewPaymentLocalOrder']
+        )->name('local-order');
 
+        // View Delivery Order
+        Route::get(
+            '/{deliveryOrder}/delivery-order',
+            [ExecutionController::class, 'viewDeliveryOrderDocument']
+        )->name('delivery-order');
 
-                /*
-                |--------------------------------------------------------------------------
-                | Payment Details / Action
-                |--------------------------------------------------------------------------
-                */
+        // View Invoice
+        Route::get(
+            '/{deliveryOrder}/invoice',
+            [ExecutionController::class, 'viewInvoiceDocument']
+        )->name('invoice');
 
-                Route::get(
-                    '/{deliveryOrder}',
-                    [ExecutionController::class, 'paymentDetails']
-                )->name('show');
-
-
-                Route::post(
-                    '/{deliveryOrder}/mark-paid',
-                    [ExecutionController::class, 'markAsPaid']
-                )->name('mark-paid');
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | Verification Documents
-                |--------------------------------------------------------------------------
-                */
-
-                Route::get(
-                    '/{deliveryOrder}/local-order',
-                    [ExecutionController::class, 'viewPaymentLocalOrder']
-                )->name('local-order');
+    });
 
 
-                Route::get(
-                    '/{deliveryOrder}/delivery-order',
-                    [ExecutionController::class, 'viewDeliveryOrderDocument']
-                )->name('delivery-order');
+/*
+|--------------------------------------------------------------------------
+| Module 6: Manage User
+|--------------------------------------------------------------------------
+|
+| System Administrator only.
+|
+*/
+
+Route::middleware(['auth', 'role:admin'])
+    ->prefix('admin/users')
+    ->name('admin.users.')
+    ->group(function () {
+
+        // B1: View User Directory
+        Route::get(
+            '/',
+            [UserController::class, 'index']
+        )->name('index');
+
+        // B2: Add New User
+        Route::get(
+            '/create',
+            [UserController::class, 'create']
+        )->name('create');
+
+        // Register User
+        Route::post(
+            '/',
+            [UserController::class, 'store']
+        )->name('store');
+
+        // B3: Update User Role / Department
+        Route::put(
+            '/{user}',
+            [UserController::class, 'update']
+        )->name('update');
+
+        // Live User Registration Validation
+        Route::get(
+            '/check-availability',
+            [UserController::class, 'checkAvailability']
+        )->name('check-availability');
+
+        // B4: Deactivate / Reactivate User
+        Route::patch(
+            '/{user}/status',
+            [UserController::class, 'updateStatus']
+        )->name('status');
+
+    });
 
 
-                Route::get(
-                    '/{deliveryOrder}/invoice',
-                    [ExecutionController::class, 'viewInvoiceDocument']
-                )->name('invoice');
-            });
+/*
+|--------------------------------------------------------------------------
+| Module 7: Generate Report
+|--------------------------------------------------------------------------
+|
+| Existing reporting routes remain unchanged.
+| New role-specific report permissions are not added in Stage 1.
+|
+*/
+
+Route::middleware('auth')
+    ->prefix('report')
+    ->name('report.')
+    ->group(function () {
+
+        Route::get(
+            '/',
+            [ReportController::class, 'index']
+        )->name('index');
+
+    });
 
 
+/*
+|--------------------------------------------------------------------------
+| Module 5 — Finance Officer Local Orders
+|--------------------------------------------------------------------------
+*/
+Route::middleware(['auth', 'role:finance_officer'])
+    ->prefix('finance-officer/local-orders')
+    ->name('finance.lo.')
+    ->group(function () {
 
-        /*
-        |--------------------------------------------------------------------------
-        | Module 6: Manage User
-        |--------------------------------------------------------------------------
-        |
-        | System Administrator only.
-        |
-        | Functions:
-        | - View User Directory
-        | - Register New User
-        | - Update User Role / PTJ Department
-        | - Deactivate / Reactivate User
-        |
-        */
+        Route::get(
+            '/',
+            [ExecutionController::class, 'financeLOQueue']
+        )->name('index');
 
-        Route::middleware(['auth', 'role:admin'])
-            ->prefix('admin/users')
-            ->name('admin.users.')
-            ->group(function () {
+        Route::get(
+            '/{procurementRequest}/draft',
+            [ExecutionController::class, 'draftLO']
+        )->name('draft');
 
-                /*
-                |--------------------------------------------------------------------------
-                | B1: View User Directory
-                |--------------------------------------------------------------------------
-                */
+        Route::post(
+            '/{procurementRequest}/generate',
+            [ExecutionController::class, 'generateLO']
+        )->name('generate');
 
-                Route::get(
-                    '/',
-                    [UserController::class, 'index']
-                )->name('index');
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | B2: Add New User
-                |--------------------------------------------------------------------------
-                */
-
-                Route::get(
-                    '/create',
-                    [UserController::class, 'create']
-                )->name('create');
+        Route::get(
+            '/pdf/{localOrder}',
+            [ExecutionController::class, 'showLocalOrder']
+        )->name('pdf');
+    });
 
 
-                Route::post(
-                    '/',
-                    [UserController::class, 'store']
-                )->name('store');
+/*
+|--------------------------------------------------------------------------
+| Module 5 — Higher-value Local Order approval (separate from JKSH B)
+|--------------------------------------------------------------------------
+*/
+Route::middleware(['auth', 'role:bendahari'])
+    ->prefix('bendahari/local-orders')
+    ->name('bendahari.lo.')
+    ->group(function () {
+        Route::get('/', [ExecutionController::class, 'bendahariLocalOrders'])->name('index');
+        Route::get('/{localOrder}/review', [ExecutionController::class, 'reviewBendahariLocalOrder'])->name('show');
+        Route::get('/pdf/{localOrder}', [ExecutionController::class, 'showLocalOrder'])->name('pdf');
+        Route::post('/{localOrder}/approve', [ExecutionController::class, 'approveBendahariLocalOrder'])->name('approve');
+    });
 
+/*
+|--------------------------------------------------------------------------
+| Module 4 — KJ Local Order Approval
+|--------------------------------------------------------------------------
+*/
+Route::middleware(['auth', 'role:kj'])
+    ->prefix('kj/local-orders')
+    ->name('kj.lo.')
+    ->group(function () {
 
-                /*
-                |--------------------------------------------------------------------------
-                | B3: Update User Role / Department
-                |--------------------------------------------------------------------------
-                |
-                | This will be submitted from the User Directory edit modal.
-                |
-                */
+        Route::get(
+            '/',
+            [ApprovalController::class, 'kjLocalOrders']
+        )->name('index');
 
-                Route::put(
-                    '/{user}',
-                    [UserController::class, 'update']
-                )->name('update');
+        Route::get(
+            '/pdf/{localOrder}',
+            [ExecutionController::class, 'showLocalOrder']
+        )->name('pdf');
 
-                /*
-                |--------------------------------------------------------------------------
-                | Live User Registration Validation
-                |--------------------------------------------------------------------------
-                |
-                | Used by the Add User form to check whether Staff ID or Email
-                | already exists before the form is submitted.
-                |
-                */
+        Route::get('/{localOrder}/review', [ApprovalController::class, 'reviewLocalOrder'])->name('show');
 
-                Route::get(
-                    '/check-availability',
-                    [UserController::class, 'checkAvailability']
-                )->name('check-availability');
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | B4: Deactivate / Reactivate User
-                |--------------------------------------------------------------------------
-                */
-
-                Route::patch(
-                    '/{user}/status',
-                    [UserController::class, 'updateStatus']
-                )->name('status');
-            });
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | Module 7: Generate Report
-            |--------------------------------------------------------------------------
-            |
-            | All authenticated UCPMS roles may access the reporting module.
-            |
-            | ReportController performs the second level of authorization by deciding
-            | which report types are available to PTJ, KJ, Bendahari and Admin.
-            |
-            */
-
-            Route::middleware('auth')
-                ->prefix('report')
-                ->name('report.')
-                ->group(function () {
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | UC-700: Generate Report Interface
-                    |--------------------------------------------------------------------------
-                    */
-
-                    Route::get(
-                        '/',
-                        [ReportController::class, 'index']
-                    )->name('index');
-
-                });
-
+        Route::post(
+            '/{localOrder}/approve',
+            [ApprovalController::class, 'approveLocalOrder']
+        )->name('approve');
+    });
 
 
 

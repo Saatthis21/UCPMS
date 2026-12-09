@@ -1045,6 +1045,7 @@
 
     $approvedAmount =
         (float) $procurementRequest->approved_amount;
+    $higherValue = $procurementRequest->request_status === 'Approved_JKSH';
 
 @endphp
 
@@ -1060,13 +1061,13 @@
 
         <div class="breadcrumb">
 
-            <a href="{{ route('ptj.dashboard') }}">
+            <a href="{{ route('finance_officer.dashboard') }}">
                 Dashboard
             </a>
 
             &nbsp;›&nbsp;
 
-            <a href="{{ route('ptj.orders.index') }}">
+            <a href="{{ route('finance.lo.index') }}">
                 Active Orders
             </a>
 
@@ -1084,8 +1085,12 @@
 
         <div class="page-description">
 
-            Review the pre-filled Local Order information before
-            generating the official LO document.
+            Review the pre-filled itemization before preparing a Draft LO.
+            @if($higherValue)
+                Verified JKSH B request: this draft goes to Bendahari for separate LO approval.
+            @else
+                This draft goes to KJ for separate LO approval.
+            @endif
 
         </div>
 
@@ -1093,7 +1098,7 @@
 
 
     <a
-        href="{{ route('ptj.orders.index') }}"
+        href="{{ route('finance.lo.index') }}"
         class="back-button"
     >
 
@@ -1289,7 +1294,7 @@
 
 
             <div class="approval-card-note">
-                Final procurement amount approved by Bendahari.
+                @if($higherValue) Final JKSH B-approved quotation amount, independently verified by Bendahari. @else KJ-selected quotation amount. @endif
             </div>
 
 
@@ -1341,9 +1346,7 @@
     <form
         method="POST"
         action="{{
-            route(
-                'ptj.orders.generate-lo',
-                $procurementRequest->procurement_request_id
+            route('finance.lo.generate', $procurementRequest->procurement_request_id
             )
         }}"
         id="localOrderForm"
@@ -1366,7 +1369,7 @@
                 <div class="panel-description">
 
                     Procurement items are pre-filled from the approved
-                    request. Review the unit prices and ensure the
+                    request. Enter the actual unit prices from the winning quotation PDF and ensure the
                     itemized total exactly matches the Approved Amount.
 
                 </div>
@@ -1681,6 +1684,40 @@
                 </div>
 
 
+                    @if($higherValue)
+                        <div style="margin-top:24px; padding:18px; border:1px solid #e9c26e;
+                                    border-radius:12px; background:#fff8e9; color:#65460d;">
+                            <strong>Higher-value LO — Draft only.</strong>
+                            The Finance Officer prepares an unsigned draft only.
+                            Only Bendahari may approve it after review.
+                            PTJ will not have access until authorization.
+                        </div>
+                    @endif
+
+                    {{-- Additional information from the approved vendor and LO schedule. --}}
+                    <div style="margin-top:24px; padding:20px; border:1px solid #dfe6ef;
+                                border-radius:12px; background:#f8fafc;">
+                        <div style="font-weight:700; margin-bottom:12px; color:#17233c;">
+                            Additional Order Information
+                        </div>
+                        <div style="font-size:13px; line-height:1.7; margin-bottom:14px;">
+                            <strong>Supplier code:</strong> {{ $vendor->vendor_code ?: 'Not recorded' }}<br>
+                            <strong>Supplier address:</strong> {{ $vendor->vendor_address ?: 'Not recorded' }}
+                        </div>
+                        <label for="required_delivery_date" style="display:block; margin-bottom:8px; font-weight:700;">
+                            Required Delivery Date
+                        </label>
+                        <input type="date" name="required_delivery_date" id="required_delivery_date"
+                               min="{{ now()->toDateString() }}" value="{{ old('required_delivery_date') }}"
+                               required style="width:100%; padding:12px; border:1px solid #dfe6ef; border-radius:9px;">
+                        @error('required_delivery_date')
+                            <div style="color:#b91c1c; font-size:12px; margin-top:6px;">{{ $message }}</div>
+                        @enderror
+                        <p style="font-size:11px; color:#647187; margin-top:8px;">
+                            Confirm the date with the approved quotation or agreed delivery schedule.
+                            Supplier details are retrieved from the existing vendor record.
+                        </p>
+                    </div>
 
                 {{-- =================================================
                      ACTIONS
@@ -1690,7 +1727,7 @@
 
 
                     <a
-                        href="{{ route('ptj.orders.index') }}"
+                        href="{{ route('finance.lo.index') }}"
                         class="cancel-button"
                     >
 
@@ -1740,7 +1777,7 @@
 
                         </svg>
 
-                        Generate LO Document
+                        Generate &amp; Submit Draft LO
 
                     </button>
 

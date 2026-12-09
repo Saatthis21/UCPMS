@@ -24,25 +24,25 @@
 
     $historyPageTitle =
         $isBendahari
-            ? 'Bendahari Approval History'
+            ? 'Bendahari Verification History'
             : 'KJ Approval History';
 
 
     $historyPageDescription =
         $isBendahari
-            ? 'Review procurement requests previously approved or rejected by you.'
+            ? 'Review verified JKSH B decisions, alongside earlier treasury approval records.'
             : 'Review procurement requests previously approved, rejected or returned by you.';
 
 
     $historyCardTitle =
         $isBendahari
-            ? 'Bendahari Decision Records'
+            ? 'Earlier Bendahari RQ Decisions'
             : 'KJ Decision Records';
 
 
     $historyCardDescription =
         $isBendahari
-            ? 'Historical Bendahari approval decisions across PTJ departments.'
+            ? 'Existing legacy Bendahari RQ decisions, kept for audit. JKSH B verifications appear above.'
             : 'Historical approval actions for your PTJ.';
 
 @endphp
@@ -685,7 +685,7 @@
         </div>
 
         <div class="summary-value">
-            {{ $approvals->total() }}
+            {{ $isBendahari && isset($jkshHistory) ? ($approvals->total() + $jkshHistory->total()) : $approvals->total() }}
         </div>
 
     </div>
@@ -777,6 +777,10 @@
                     Rejected
                 </option>
 
+                @if ($isBendahari)
+                    <option value="Deferred" {{ request('decision') === 'Deferred' ? 'selected' : '' }}>Deferred</option>
+                @endif
+
                 @if (!$isBendahari)
 
                     <option
@@ -822,6 +826,42 @@
 {{-- =========================================================
      HISTORY TABLE
 ========================================================= --}}
+
+@if ($isBendahari && isset($jkshHistory))
+    <div class="history-card" id="jksh-history" style="margin-bottom:24px">
+        <div class="history-card-header">
+            <div>
+                <div class="history-card-title">Verified JKSH B Decisions</div>
+                <div class="history-card-subtitle">Official outcomes independently verified by you. Recording is separate from approval of a Local Order.</div>
+            </div>
+            <div class="history-count">{{ $jkshHistory->total() }}</div>
+        </div>
+        @if($jkshHistory->count())
+        <div class="table-wrapper" style="overflow-x:auto">
+            <table class="history-table">
+                <thead><tr><th>Request</th><th>PTJ</th><th>Official Outcome</th><th>Committee Amount</th><th>Verified</th><th>Action</th></tr></thead>
+                <tbody>
+                    @foreach($jkshHistory as $decision)
+                        <tr>
+                            <td>PR-{{ str_pad($decision->procurement_request_id,4,'0',STR_PAD_LEFT) }} — {{ $decision->procurementRequest?->request_title ?? '-' }}</td>
+                            <td>{{ $decision->procurementRequest?->ptjDepartment?->department_name ?? '-' }}</td>
+                            <td>{{ $decision->committee_decision }}</td>
+                            <td>{{ $decision->selectedQuotation ? 'RM '.number_format((float)$decision->selectedQuotation->total_amount, 2) : '—' }}</td>
+                            <td>{{ optional($decision->verified_at)->format('d M Y') ?? '-' }}</td>
+                            <td><a class="button button-secondary" href="{{ route('bendahari.approvals.jksh.history.details', $decision->procurementRequest) }}">Details</a></td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+        @if($jkshHistory->hasPages())
+            <div style="padding:16px">{{ $jkshHistory->links() }}</div>
+        @endif
+        @else
+            <p style="padding:20px">No verified JKSH B decisions match the filters.</p>
+        @endif
+    </div>
+@endif
 
 <div class="history-card">
 

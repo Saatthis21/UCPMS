@@ -9,6 +9,8 @@ use App\Models\Vendor;
 use App\Models\VendorQuotation;
 use App\Models\AuditLog;
 use App\Services\AiEvaluationService;
+use App\Services\ProcurementValueClassifier;
+use App\Services\HigherValueSupportingDocuments;
 use App\Jobs\EvaluateQuotationJob;
 
 use Illuminate\Http\Request;
@@ -106,13 +108,17 @@ class ProcurementController extends Controller
         | Requests Pending Approval KPI
         |--------------------------------------------------------------------------
         | Pending_KJ      = waiting for KJ.
-        | Approved_KJ     = KJ approved; waiting for Bendahari.
+        | Approved_KJ     = KJ approved; next stage is JKSH B or LO preparation/approval.
         */
 
         $pendingApprovalCount = (clone $baseQuery)
             ->whereIn('request_status', [
+                'Pending_Verifier',
                 'Pending_KJ',
                 'Approved_KJ',
+                'Pending_JKSH_Verification',
+                'Pending_JKSH_Correction',
+                'Approved_JKSH',
             ])
             ->count();
 
@@ -152,7 +158,7 @@ class ProcurementController extends Controller
                 break;
 
             case 'update':
-                $query->where('request_status', 'Pending_Edit');
+                $query->whereIn('request_status', ['Pending_Edit', 'Pending_Verifier_Edit']);
                 break;
 
                     case 'in-progress':
@@ -236,7 +242,7 @@ class ProcurementController extends Controller
             'Draft' => 'Draft',
             'Pending_KJ' => 'Pending KJ Approval',
             'Pending_Edit' => 'Update Required',
-            'Approved_KJ' => 'Pending Bendahari Approval',
+            'Approved_KJ' => 'KJ Approved — LO or JKSH B Pending',
             'Rejected_KJ' => 'Rejected by KJ',
             'Approved_Bendahari' => 'Approved by Bendahari',
             'Rejected_Bendahari' => 'Rejected by Bendahari',
@@ -245,6 +251,13 @@ class ProcurementController extends Controller
             'DO_Received' => 'Delivery Received',
             'Invoice_Recorded' => 'Invoice Recorded',
             'Completed' => 'Completed',
+            'Pending_Verifier' => 'Pending Verification',
+            'Pending_Verifier_Edit' => 'Correction Required by Verifier',
+            'Pending_JKSH_Verification' => 'JKSH B Pending Verification',
+            'Pending_JKSH_Correction' => 'JKSH B Returned for Correction',
+            'Approved_JKSH' => 'JKSH B Verified — LO Authorization Pending',
+            'Rejected_JKSH' => 'Rejected by JKSH B',
+            'Deferred_JKSH' => 'Deferred by JKSH B',
         ];
 
         /*
@@ -304,13 +317,17 @@ class ProcurementController extends Controller
 
     $pendingRequests = (clone $baseQuery)
         ->whereIn('request_status', [
+            'Pending_Verifier',
             'Pending_KJ',
             'Approved_KJ',
         ])
         ->count();
 
     $updateRequests = (clone $baseQuery)
-        ->where('request_status', 'Pending_Edit')
+        ->whereIn('request_status', [
+            'Pending_Edit',
+            'Pending_Verifier_Edit',
+        ])
         ->count();
 
     /*
@@ -330,8 +347,12 @@ class ProcurementController extends Controller
 
         case 'pending':
             $query->whereIn('request_status', [
+                'Pending_Verifier',
                 'Pending_KJ',
                 'Approved_KJ',
+                'Pending_JKSH_Verification',
+                'Pending_JKSH_Correction',
+                'Approved_JKSH',
             ]);
             break;
 
@@ -344,7 +365,10 @@ class ProcurementController extends Controller
             break;
 
         case 'update':
-            $query->where('request_status', 'Pending_Edit');
+            $query->whereIn('request_status', [
+                'Pending_Edit',
+                'Pending_Verifier_Edit',
+            ]);
             break;
 
         default:
@@ -504,15 +528,10 @@ class ProcurementController extends Controller
      * - Update request status to Pending_KJ
      */
     
-    public function store(Request $request)
+    
+public function store(Request $request)
 {
     $user = Auth::user();
-
-    /*
-    |--------------------------------------------------------------------------
-    | PTJ Validation
-    |--------------------------------------------------------------------------
-    */
 
     if (!$user->ptj_id) {
         return redirect()
@@ -523,7 +542,6 @@ class ProcurementController extends Controller
             );
     }
 
-
     /*
     |--------------------------------------------------------------------------
     | Form Validation
@@ -531,124 +549,66 @@ class ProcurementController extends Controller
     */
 
     $validated = $request->validate(
-
         [
-
-            // General Request Details
             'request_title' => [
-                'required',
-                'string',
-                'max:100',
+                'required', 'string', 'max:100',
             ],
-
             'request_description' => [
-                'required',
-                'string',
+                'required', 'string',
             ],
-
-
-            // Request Items
             'items' => [
-                'required',
-                'array',
-                'min:1',
+                'required', 'array', 'min:1',
             ],
-
             'items.*.item_name' => [
-                'required',
-                'string',
-                'max:100',
+                'required', 'string', 'max:100',
             ],
-
             'items.*.item_description' => [
-                'required',
-                'string',
+                'required', 'string',
             ],
-
             'items.*.quantity' => [
-                'required',
-                'integer',
-                'min:1',
+                'required', 'integer', 'min:1',
             ],
-
             'items.*.unit_price' => [
-                'required',
-                'numeric',
-                'min:0.01',
+                'required', 'numeric', 'min:0.01',
             ],
-
-
-            // atleast Three Vendor Quotations
             'quotations' => [
-            'required',
-            'array',
-            'min:3',
-        ],
-
+                'required', 'array', 'min:3',
+            ],
             'quotations.*.vendor_id' => [
                 'required',
                 'integer',
                 'distinct',
                 'exists:vendors,vendor_id',
             ],
-
             'quotations.*.quotation_reference_number' => [
-                'required',
-                'string',
-                'max:100',
+                'required', 'string', 'max:100',
             ],
-
             'quotations.*.quotation_date' => [
-                'required',
-                'date',
+                'required', 'date',
             ],
-
             'quotations.*.total_amount' => [
-                'required',
-                'numeric',
-                'min:0.01',
+                'required', 'numeric', 'min:0.01',
             ],
-
             'quotations.*.warranty_period' => [
-            'required',
-            'integer',
-            'min:0',
-        ],
-
-        'quotations.*.delivery_lead_time' => [
-            'required',
-            'integer',
-            'min:0',
-        ],
-
-        'quotations.*.payment_terms' => [
-            'required',
-            'string',
-            'max:255',
-        ],
-
-            'quotations.*.quotation_file' => [
-                'required',
-                'file',
-                'mimes:pdf',
-                'max:5120',
+                'required', 'integer', 'min:0',
             ],
+            'quotations.*.delivery_lead_time' => [
+                'required', 'integer', 'min:0',
+            ],
+            'quotations.*.payment_terms' => [
+                'required', 'string', 'max:255',
+            ],
+            'quotations.*.quotation_file' => [
+                'required', 'file', 'mimes:pdf', 'max:5120',
+            ],
+            ...HigherValueSupportingDocuments::rules('quotations'),
         ],
-
         [
-
-            /*
-            |--------------------------------------------------------------------------
-            | User-Friendly Validation Messages
-            |--------------------------------------------------------------------------
-            */
-
             'request_title.required' =>
                 'Please enter the procurement request title.',
 
             'request_description.required' =>
                 'Please enter the request description.',
-
 
             'items.required' =>
                 'Please add at least one request item.',
@@ -670,7 +630,6 @@ class ProcurementController extends Controller
 
             'items.*.unit_price.required' =>
                 'Please enter the unit price for every item.',
-
 
             'quotations.required' =>
                 'At least three vendor quotations are required.',
@@ -704,23 +663,16 @@ class ProcurementController extends Controller
         ]
     );
 
-
     /*
     |--------------------------------------------------------------------------
-    | Calculate Estimated Amount
+    | Calculate Estimated Amount on Server
     |--------------------------------------------------------------------------
-    |
-    | Do NOT trust a total submitted from JavaScript.
-    | Laravel recalculates every item again on the server.
-    |
     */
 
     $calculatedItems = [];
-
     $estimatedAmount = 0;
 
     foreach ($validated['items'] as $item) {
-
         $quantity = (int) $item['quantity'];
 
         $unitPrice = round(
@@ -744,91 +696,62 @@ class ProcurementController extends Controller
         ];
     }
 
-    $estimatedAmount = round(
-        $estimatedAmount,
-        2
-    );
-
+    $estimatedAmount = round($estimatedAmount, 2);
 
     /*
     |--------------------------------------------------------------------------
-    | UCPMS-UC-201: Direct Purchase Limit
+    | Direct Purchase Limit
     |--------------------------------------------------------------------------
     */
 
     if ($estimatedAmount > 50000) {
-
         throw ValidationException::withMessages([
-
             'estimated_amount' =>
                 'Amount exceeds RM 50,000 Direct Purchase limit.',
-
         ]);
     }
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | Prevent Zero / Invalid Total
-    |--------------------------------------------------------------------------
-    */
 
     if ($estimatedAmount <= 0) {
-
         throw ValidationException::withMessages([
-
             'estimated_amount' =>
                 'Estimated amount must be greater than RM 0.00.',
-
         ]);
     }
 
-
     /*
     |--------------------------------------------------------------------------
-    | Track Uploaded Files
+    | Save Draft — No Budget Reservation
     |--------------------------------------------------------------------------
-    |
-    | Database transactions cannot automatically delete files
-    | already saved to storage, so we remember their paths.
-    |
     */
 
     $storedFiles = [];
-
-        /*
-    |--------------------------------------------------------------------------
-    | Keep Created Request for AI Evaluation
-    |--------------------------------------------------------------------------
-    |
-    | The request itself is created inside the database transaction.
-    | We keep its model here so Gemini can be called only AFTER the
-    | database transaction has committed successfully.
-    |
-    */
-
-    $submittedProcurementRequest = null;
-
+    $storedPrivateFiles = [];
+    $oldPrivateFiles = [];
+    $draftProcurementRequest = null;
 
     try {
-
         DB::transaction(function () use (
+            $request,
             $user,
             $validated,
             $calculatedItems,
             $estimatedAmount,
             &$storedFiles,
-            &$submittedProcurementRequest
+            &$storedPrivateFiles,
+            &$oldPrivateFiles,
+            &$draftProcurementRequest
         ) {
-
 
             /*
             |--------------------------------------------------------------------------
-            | Get and Lock PTJ Budget
+            | Confirm PTJ Budget Record Exists
             |--------------------------------------------------------------------------
             |
-            | lockForUpdate() prevents two simultaneous submissions from
-            | spending the same available budget.
+            | A Draft may be saved even when available
+            | funds are insufficient.
+            |
+            | The actual available-budget validation and
+            | reservation occur at Submit to Verifier.
             |
             */
 
@@ -836,69 +759,25 @@ class ProcurementController extends Controller
                     'ptj_id',
                     $user->ptj_id
                 )
-                ->where(
-                    'budget_year',
-                    now()->year
-                )
-                ->lockForUpdate()
+                ->where('budget_year', now()->year)
                 ->first();
 
-
             if (!$budget) {
-
                 throw ValidationException::withMessages([
-
                     'estimated_amount' =>
                         'No budget allocation was found for your department for the current year.',
-
                 ]);
             }
 
-
             /*
             |--------------------------------------------------------------------------
-            | Calculate Current Available Budget
-            |--------------------------------------------------------------------------
-            */
-
-            $availableBudget =
-                (float) $budget->allocated_amount
-                - (float) $budget->used_amount
-                - (float) $budget->reserved_amount;
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | UCPMS-UC-201: Available Budget Validation
-            |--------------------------------------------------------------------------
-            */
-
-            if ($estimatedAmount > $availableBudget) {
-
-                throw ValidationException::withMessages([
-
-                    'estimated_amount' =>
-                        'Insufficient budget balance. Available budget: RM '
-                        . number_format($availableBudget, 2)
-                        . '.',
-
-                ]);
-            }
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | Create Procurement Request
+            | Create Draft Procurement Request
             |--------------------------------------------------------------------------
             */
 
             $procurementRequest = ProcurementRequest::create([
-
-                'ptj_id' =>
-                    $user->ptj_id,
-
-                'user_id' =>
-                    $user->user_id,
+                'ptj_id' => $user->ptj_id,
+                'user_id' => $user->user_id,
 
                 'request_title' =>
                     $validated['request_title'],
@@ -906,23 +785,18 @@ class ProcurementController extends Controller
                 'request_description' =>
                     $validated['request_description'],
 
-                'estimated_amount' =>
-                    $estimatedAmount,
+                'estimated_amount' => $estimatedAmount,
 
-                'selected_quotation_id' =>
-                    null,
+                'proposed_quotation_id' => null,
+                'selection_justification' => null,
 
-                'approved_amount' =>
-                    null,
+                'selected_quotation_id' => null,
+                'approved_amount' => null,
 
-                'request_status' =>
-                    'Pending_KJ',
-
+                'request_status' => 'Draft',
             ]);
 
-            $submittedProcurementRequest =
-                 $procurementRequest;
-
+            $draftProcurementRequest = $procurementRequest;
 
             /*
             |--------------------------------------------------------------------------
@@ -931,62 +805,40 @@ class ProcurementController extends Controller
             */
 
             foreach ($calculatedItems as $item) {
-
                 RequestItem::create([
-
                     'procurement_request_id' =>
                         $procurementRequest->procurement_request_id,
 
-                    'item_name' =>
-                        $item['item_name'],
-
-                    'item_description' =>
-                        $item['item_description'],
-
-                    'quantity' =>
-                        $item['quantity'],
-
-                    'unit_price' =>
-                        $item['unit_price'],
-
-                    'total_price' =>
-                        $item['total_price'],
-
+                    'item_name' => $item['item_name'],
+                    'item_description' => $item['item_description'],
+                    'quantity' => $item['quantity'],
+                    'unit_price' => $item['unit_price'],
+                    'total_price' => $item['total_price'],
                 ]);
             }
 
-
             /*
             |--------------------------------------------------------------------------
-            | Save Vendor Quotations
+            | Save Vendor Quotations and PDF Files
             |--------------------------------------------------------------------------
             */
 
-            foreach ($validated['quotations'] as $index => $quotation) {
+            foreach (
+                $validated['quotations'] as $index => $quotation
+            ) {
+                $quotationFile = $request->file(
+                    "quotations.$index.quotation_file"
+                );
 
-                /*
-                 * Each vendor quotation has its own PDF.
-                 */
-                $quotationFile =
-                    request()->file(
-                        "quotations.$index.quotation_file"
-                    );
+                $quotationFilePath = $quotationFile->store(
+                    'procurement/quotations/'
+                    . $procurementRequest->procurement_request_id,
+                    'public'
+                );
 
+                $storedFiles[] = $quotationFilePath;
 
-                $quotationFilePath =
-                    $quotationFile->store(
-                        'procurement/quotations/'
-                        . $procurementRequest->procurement_request_id,
-                        'public'
-                    );
-
-
-                $storedFiles[] =
-                    $quotationFilePath;
-
-
-                VendorQuotation::create([
-
+                $createdQuotation = VendorQuotation::create([
                     'procurement_request_id' =>
                         $procurementRequest->procurement_request_id,
 
@@ -1013,100 +865,72 @@ class ProcurementController extends Controller
 
                     'payment_terms' =>
                         $quotation['payment_terms'] ?? null,
-
                 ]);
-            }
 
+                HigherValueSupportingDocuments::storeForQuotation(
+                    $request, $createdQuotation, "quotations.$index",
+                    $storedPrivateFiles, $oldPrivateFiles
+                );
+            }
 
             /*
             |--------------------------------------------------------------------------
-            | Soft Reserve PTJ Budget
+            | Budget Is NOT Reserved During Draft
             |--------------------------------------------------------------------------
             |
-            | The estimated procurement amount is reserved when the
-            | request successfully enters Pending_KJ.
+            | No changes to:
+            | - allocated_amount
+            | - used_amount
+            | - reserved_amount
             |
             */
 
-            $budget->reserved_amount =
-                (float) $budget->reserved_amount
-                + $estimatedAmount;
-
-            $budget->save();
-
             /*
             |--------------------------------------------------------------------------
-            | Audit Log - New Procurement Request Submitted
+            | Audit Log — Draft Saved
             |--------------------------------------------------------------------------
             */
 
             AuditLog::create([
-
                 'procurement_request_id' =>
                     $procurementRequest->procurement_request_id,
-
-                'user_id' =>
-                    $user->user_id,
-
-                'action' =>
-                    'Procurement Request Submitted',
-
-                'description' =>
-                    'PTJ staff submitted procurement request REQ-'
-                    . str_pad(
-                        $procurementRequest->procurement_request_id,
-                        4,
-                        '0',
-                        STR_PAD_LEFT
-                    )
-                    . ' for KJ approval. Status changed to Pending_KJ.',
-
+                'user_id' => $user->user_id,
+                'action' => 'Procurement Draft Saved',
+                'description' => 'PTJ staff saved request REQ-'
+                    . str_pad($procurementRequest->procurement_request_id, 4, '0', STR_PAD_LEFT)
+                    . ' as Draft. No budget was reserved.',
             ]);
-
         });
 
         /*
         |--------------------------------------------------------------------------
-        | Module 3 - Queue AI Quotation Evaluation
+        | Module 3 — Background AI Evaluation
         |--------------------------------------------------------------------------
         |
-        | The procurement transaction has already committed successfully.
-        | The PTJ does not wait for Gemini.
-        |
-        | 1. Create/reset the AI recommendation row to Pending.
-        | 2. Dispatch one background queue job.
-        | 3. Continue immediately to the normal success redirect.
+        | Keep existing Gemini service and queue job.
+        | The request remains Draft during evaluation.
         |
         */
 
-        if ($submittedProcurementRequest) {
-
+        if ($draftProcurementRequest) {
             try {
-
                 $this->aiEvaluationService
                     ->prepareForEvaluation(
-                        $submittedProcurementRequest->fresh()
+                        $draftProcurementRequest->fresh()
                     );
 
                 EvaluateQuotationJob::dispatch(
-                    $submittedProcurementRequest
-                        ->procurement_request_id
+                    $draftProcurementRequest->procurement_request_id
                 );
 
             } catch (\Throwable $aiQueueException) {
-
-                /*
-                | Queue preparation/dispatch problems must never undo
-                | an already successful procurement submission.
-                */
-
                 report($aiQueueException);
             }
         }
 
         /*
         |--------------------------------------------------------------------------
-        | Successful Submission
+        | Successful Draft Creation
         |--------------------------------------------------------------------------
         */
 
@@ -1114,53 +938,42 @@ class ProcurementController extends Controller
             ->route('ptj.procurement.index')
             ->with(
                 'success',
-                'Procurement request submitted successfully and sent for KJ approval.'
+                'Procurement request saved as Draft. '
+                . 'The request has not yet been submitted '
+                . 'for verification.'
             );
-
 
     } catch (ValidationException $exception) {
 
-        /*
-        |--------------------------------------------------------------------------
-        | Remove Files If Database Transaction Failed
-        |--------------------------------------------------------------------------
-        */
-
         if (!empty($storedFiles)) {
-
-            Storage::disk('public')
-                ->delete($storedFiles);
+            Storage::disk('public')->delete($storedFiles);
+        }
+        if ($storedPrivateFiles) {
+            Storage::disk('local')->delete($storedPrivateFiles);
         }
 
         throw $exception;
 
-
     } catch (\Throwable $exception) {
 
-        /*
-        |--------------------------------------------------------------------------
-        | Unexpected Failure
-        |--------------------------------------------------------------------------
-        */
-
         if (!empty($storedFiles)) {
-
-            Storage::disk('public')
-                ->delete($storedFiles);
+            Storage::disk('public')->delete($storedFiles);
+        }
+        if ($storedPrivateFiles) {
+            Storage::disk('local')->delete($storedPrivateFiles);
         }
 
-
         report($exception);
-
 
         return back()
             ->withInput()
             ->with(
                 'error',
-                'The procurement request could not be submitted. Please try again.'
+                'The procurement request could not be saved. Please try again.'
             );
     }
 }
+
 
 
     /**
@@ -1266,7 +1079,13 @@ class ProcurementController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        if ($procurementRequest->request_status !== 'Pending_Edit') {
+        if (
+            !in_array(
+                $procurementRequest->request_status,
+                ['Pending_Edit', 'Pending_Verifier_Edit'],
+                true
+            )
+        ) {
 
             return redirect()
                 ->route(
@@ -1295,17 +1114,44 @@ class ProcurementController extends Controller
 
         /*
         |--------------------------------------------------------------------------
-        | Latest KJ Return Remarks
+        | Retrieve Return Remarks
         |--------------------------------------------------------------------------
+        |
+        | KJ returns use the existing approvals table.
+        | Verifier returns use audit_logs.
+        |
         */
 
-        $returnApproval = $procurementRequest->approvals()
-            ->where('approval_stage', 'kj')
-            ->where('decision', 'returned')
-            ->latest('created_at')
-            ->first();
+        $returnRemarks = null;
 
-        $returnRemarks = $returnApproval?->remarks;
+        if (
+            $procurementRequest->request_status
+            === 'Pending_Verifier_Edit'
+        ) {
+            $returnLog = AuditLog::where(
+                    'procurement_request_id',
+                    $procurementRequest->procurement_request_id
+                )
+                ->where(
+                    'action',
+                    'Verifier Returned Procurement Request for Correction'
+                )
+                ->orderByDesc('audit_log_id')
+                ->first();
+
+            $returnRemarks = $returnLog?->description;
+
+        } else {
+            $returnApproval = $procurementRequest
+                ->approvals()
+                ->where('approval_stage', 'KJ')
+                ->where('decision', 'Returned')
+                ->latest('created_at')
+                ->first();
+
+            $returnRemarks = $returnApproval?->remarks;
+        }
+
 
         /*
         |--------------------------------------------------------------------------
@@ -1345,44 +1191,49 @@ class ProcurementController extends Controller
         }
 
 
+        
         /*
         |--------------------------------------------------------------------------
-        | Editable Available Budget
+        | Available Budget for Editing
         |--------------------------------------------------------------------------
         |
-        | The current request amount is already soft-reserved.
+        | KJ return:
+        |     Reservation is still held, so include
+        |     this request's existing reserved amount.
         |
-        | Example:
-        |
-        | Allocated     = 300,000
-        | Reserved      =   5,500   <- this request
-        | Current avail = 294,500
-        |
-        | While editing, the request may reuse its own RM5,500 reservation.
-        | Therefore:
-        |
-        | Editable availability =
-        | allocated - used - reserved + current request amount
+        | Verifier return:
+        |     Reservation was released on return,
+        |     so do NOT add the request amount again.
         |
         */
+
+        $isVerifierReturn =
+            $procurementRequest->request_status
+            === 'Pending_Verifier_Edit';
 
         $availableBudget =
             (float) $budget->allocated_amount
             - (float) $budget->used_amount
             - (float) $budget->reserved_amount
-            + (float) $procurementRequest->estimated_amount;
+            + (
+                $isVerifierReturn
+                ? 0
+                : (float) $procurementRequest->budget_reservation_amount
+            );
 
+        // Current comparison and AI state are visible on the edit page.
+        $procurementRequest->load([
+            'aiRecommendation',
+            'proposedQuotation.vendor',
+        ]);
 
-        return view(
-            'procurement.editRequest',
-            compact(
+        return view('procurement.editRequest', compact(
             'procurementRequest',
             'vendors',
             'budget',
             'availableBudget',
             'returnRemarks'
-        )
-        );
+        ));
     }
 
 
@@ -1410,6 +1261,10 @@ class ProcurementController extends Controller
             $procurementRequest
         );
 
+        $isVerifierReturn =
+            $procurementRequest->request_status
+            === 'Pending_Verifier_Edit';
+
 
         /*
         |--------------------------------------------------------------------------
@@ -1417,7 +1272,13 @@ class ProcurementController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        if ($procurementRequest->request_status !== 'Pending_Edit') {
+        if (
+            !in_array(
+                $procurementRequest->request_status,
+                ['Pending_Edit', 'Pending_Verifier_Edit'],
+                true
+            )
+        ) {
 
             return redirect()
                 ->route(
@@ -1569,6 +1430,7 @@ class ProcurementController extends Controller
                     'mimes:pdf',
                     'max:5120',
                 ],
+                ...HigherValueSupportingDocuments::rules('quotations'),
             ],
 
             [
@@ -1737,6 +1599,10 @@ class ProcurementController extends Controller
         */
 
         $newStoredFiles = [];
+        $newPrivateFiles = [];
+        $oldPrivateFiles = [];
+
+        $needsAiReevaluation = false;
 
         /*
         * These files must only be deleted AFTER the database
@@ -1754,7 +1620,11 @@ class ProcurementController extends Controller
                 $calculatedItems,
                 $newEstimatedAmount,
                 $procurementRequest,
+                $isVerifierReturn,
+                &$needsAiReevaluation,
                 &$newStoredFiles,
+                &$newPrivateFiles,
+                &$oldPrivateFiles,
                 &$oldFilesToDelete
             ) {
 
@@ -1779,29 +1649,35 @@ class ProcurementController extends Controller
                 * another process has already changed its workflow state.
                 */
 
-                if ($lockedRequest->request_status !== 'Pending_Edit') {
-
+                
+                if (
+                    !in_array(
+                        $lockedRequest->request_status,
+                        ['Pending_Edit', 'Pending_Verifier_Edit'],
+                        true
+                    )
+                    ||
+                    (
+                        (
+                            $lockedRequest->request_status
+                            === 'Pending_Verifier_Edit'
+                        ) !== $isVerifierReturn
+                    )
+                ) {
                     throw ValidationException::withMessages([
-
                         'request_status' =>
                             'This request is no longer available for editing.',
-
                     ]);
                 }
 
 
+
                 if (
-                    $lockedRequest->user_id !== $user->user_id
-                    ||
-                    $lockedRequest->ptj_id !== $user->ptj_id
+                    (int) $lockedRequest->user_id !== (int) $user->user_id
+                    || (int) $lockedRequest->ptj_id !== (int) $user->ptj_id
                 ) {
-
-                    abort(
-                        403,
-                        'You are not authorized to modify this procurement request.'
-                    );
+                    abort(403, 'You are not authorized to edit this request.');
                 }
-
 
                 /*
                 |--------------------------------------------------------------------------
@@ -1847,28 +1723,15 @@ class ProcurementController extends Controller
                     (float) $budget->allocated_amount
                     - (float) $budget->used_amount
                     - (float) $budget->reserved_amount
-                    + $oldEstimatedAmount;
+                    + ($isVerifierReturn ? 0 : (float) $lockedRequest->budget_reservation_amount);
 
-
-                if (
-                    $newEstimatedAmount
-                    >
-                    $availableForThisRequest
-                ) {
-
+                // Verifier corrections are saved without re-reserving.
+                // Budget is rechecked on Submit to Verifier.
+                if (!$isVerifierReturn && $newEstimatedAmount > $availableForThisRequest) {
                     throw ValidationException::withMessages([
-
-                        'estimated_amount' =>
-                            'Insufficient budget balance. Maximum available amount for this request is RM '
-                            . number_format(
-                                $availableForThisRequest,
-                                2
-                            )
-                            . '.',
-
+                        'estimated_amount' => 'Insufficient PTJ budget to resubmit.',
                     ]);
                 }
-
 
                 /*
                 |--------------------------------------------------------------------------
@@ -1876,8 +1739,18 @@ class ProcurementController extends Controller
                 |--------------------------------------------------------------------------
                 */
 
-                $lockedRequest->update([
+                
+                /*
+                |--------------------------------------------------------------------------
+                | Save Corrections
+                |--------------------------------------------------------------------------
+                |
+                | Verifier return -> Draft for quotation review
+                | KJ return       -> Pending_KJ (existing behaviour)
+                |
+                */
 
+                $lockedRequest->update([
                     'request_title' =>
                         $validated['request_title'],
 
@@ -1887,15 +1760,41 @@ class ProcurementController extends Controller
                     'estimated_amount' =>
                         $newEstimatedAmount,
 
-                    /*
-                    * B4 documented workflow:
-                    * return to KJ after resubmission.
-                    */
                     'request_status' =>
-                        'Pending_KJ',
+                        $isVerifierReturn
+                        ? 'Pending_Verifier_Edit'
+                        : 'Pending_KJ',
 
+                    /*
+                    | Verifier-returned corrections may change
+                    | the quotations, so require PTJ to select
+                    | and justify the vendor again.
+                    */
+
+                    'proposed_quotation_id' =>
+                        $isVerifierReturn
+                        ? null
+                        : $lockedRequest->proposed_quotation_id,
+
+                    'selection_justification' =>
+                        $isVerifierReturn
+                        ? null
+                        : $lockedRequest->selection_justification,
                 ]);
 
+
+                // Snapshot evaluated quotation data before updating rows.
+                $comparisonBefore = $lockedRequest->quotations()
+                    ->orderBy('quotation_id')
+                    ->get()
+                    ->map(fn ($q) => [
+                        (int) $q->quotation_id,
+                        (int) $q->vendor_id,
+                        round((float) $q->total_amount, 2),
+                        (int) $q->warranty_period,
+                        (int) $q->delivery_lead_time,
+                        trim((string) $q->payment_terms),
+                    ])->toJson();
 
                 /*
                 |--------------------------------------------------------------------------
@@ -2013,6 +1912,13 @@ class ProcurementController extends Controller
                             (int) $quotationId;
 
 
+                        $originalVendorId = (int) $quotation->vendor_id;
+                        if ($originalVendorId !== (int) $quotationData['vendor_id'] && !$newFile) {
+                            throw ValidationException::withMessages([
+                                "quotations.$index.quotation_file" =>
+                                    'Changing the vendor requires uploading that vendor’s own quotation PDF.',
+                            ]);
+                        }
                         $quotationFilePath =
                             $quotation->quotation_file_path;
 
@@ -2076,6 +1982,12 @@ class ProcurementController extends Controller
 
                         ]);
 
+                        HigherValueSupportingDocuments::storeForQuotation(
+                            $request, $quotation, "quotations.$index",
+                            $newPrivateFiles, $oldPrivateFiles,
+                            $originalVendorId !== (int) $quotationData['vendor_id']
+                        );
+
                     } else {
 
                         /*
@@ -2110,7 +2022,7 @@ class ProcurementController extends Controller
                             $newPath;
 
 
-                        VendorQuotation::create([
+                        $addedQuotation = VendorQuotation::create([
 
                             'procurement_request_id' =>
                                 $lockedRequest->procurement_request_id,
@@ -2140,6 +2052,11 @@ class ProcurementController extends Controller
                                 $quotationData['payment_terms'],
 
                         ]);
+
+                        HigherValueSupportingDocuments::storeForQuotation(
+                            $request, $addedQuotation, "quotations.$index",
+                            $newPrivateFiles, $oldPrivateFiles
+                        );
                     }
                 }
 
@@ -2179,44 +2096,95 @@ class ProcurementController extends Controller
                         }
 
 
+                        foreach (HigherValueSupportingDocuments::DOCUMENT_FIELDS as $field => $column) {
+                            if ($existingQuotation->{$column}) {
+                                $oldPrivateFiles[] = $existingQuotation->{$column};
+                            }
+                        }
+
                         $existingQuotation->delete();
                     }
                 }
 
 
+               
+                $comparisonAfter = $lockedRequest->quotations()
+                    ->orderBy('quotation_id')
+                    ->get()
+                    ->map(fn ($q) => [
+                        (int) $q->quotation_id,
+                        (int) $q->vendor_id,
+                        round((float) $q->total_amount, 2),
+                        (int) $q->warranty_period,
+                        (int) $q->delivery_lead_time,
+                        trim((string) $q->payment_terms),
+                    ])->toJson();
+
+                $needsAiReevaluation = $comparisonBefore !== $comparisonAfter;
+
                 /*
                 |--------------------------------------------------------------------------
-                | Adjust Soft Reserved Budget
+                | Budget Adjustment
                 |--------------------------------------------------------------------------
                 |
-                | Old request = RM5,500
-                | New request = RM6,000
+                | KJ return:
+                | Existing reservation remains active.
+                | Adjust it using old and new estimates.
                 |
-                | Reserved:
-                | reserved - 5,500 + 6,000
+                | Verifier return:
+                | Reservation was already released.
+                | Saving as Draft must not reserve again.
                 |
                 */
 
-                $budget->reserved_amount =
-                    round(
-                        (float) $budget->reserved_amount
-                        - $oldEstimatedAmount
-                        + $newEstimatedAmount,
-                        2
+                if (!$isVerifierReturn) {
+                    // Recompute after quotation rows have been edited/deleted.
+                    $proposedQuotation = $lockedRequest->proposed_quotation_id
+                        ? $lockedRequest->quotations()
+                            ->where('quotation_id', $lockedRequest->proposed_quotation_id)
+                            ->first()
+                        : null;
+
+                    if ($lockedRequest->proposed_quotation_id && !$proposedQuotation) {
+                        throw ValidationException::withMessages([
+                            'proposed_quotation_id' => 'The proposed quotation is no longer available. Return the request for a new PTJ proposal.',
+                        ]);
+                    }
+
+                    HigherValueSupportingDocuments::ensureComplete(
+                        $lockedRequest, $proposedQuotation?->total_amount ?? $newEstimatedAmount
                     );
 
+                    $targetCents = ProcurementValueClassifier::routingCents(
+                        $newEstimatedAmount,
+                        $proposedQuotation?->total_amount
+                    );
+                    $oldHeldCents = ProcurementValueClassifier::cents(
+                        $lockedRequest->budget_reservation_amount
+                    );
+                    $reservedCents = ProcurementValueClassifier::cents($budget->reserved_amount);
+                    $usedCents = ProcurementValueClassifier::cents($budget->used_amount);
+                    $allocatedCents = ProcurementValueClassifier::cents($budget->allocated_amount);
+                    $newReservedCents = $reservedCents - $oldHeldCents + $targetCents;
 
-                /*
-                * Safety against tiny floating point negatives.
-                */
-                if ($budget->reserved_amount < 0) {
+                    if (
+                        $oldHeldCents <= 0
+                        || $reservedCents < $oldHeldCents
+                        || $targetCents <= 0
+                        || $targetCents > ProcurementValueClassifier::DIRECT_PURCHASE_LIMIT_CENTS
+                        || $newReservedCents + $usedCents > $allocatedCents
+                    ) {
+                        throw ValidationException::withMessages([
+                            'estimated_amount' => 'Budget reservation or proposed amount is invalid. Please review the available budget.',
+                        ]);
+                    }
 
-                    $budget->reserved_amount =
-                        0;
+                    $budget->update(['reserved_amount' => $newReservedCents / 100]);
+                    $lockedRequest->update([
+                        'budget_reservation_amount' => $targetCents / 100,
+                    ]);
                 }
 
-
-                $budget->save();
 
                 /*
                 |--------------------------------------------------------------------------
@@ -2225,26 +2193,16 @@ class ProcurementController extends Controller
                 */
 
                 AuditLog::create([
-
-                    'procurement_request_id' =>
-                        $lockedRequest->procurement_request_id,
-
-                    'user_id' =>
-                        $user->user_id,
-
-                    'action' =>
-                        'Procurement Request Resubmitted',
-
-                    'description' =>
-                        'PTJ staff updated and resubmitted procurement request REQ-'
-                        . str_pad(
-                            $lockedRequest->procurement_request_id,
-                            4,
-                            '0',
-                            STR_PAD_LEFT
-                        )
-                        . ' for KJ approval. Status changed from Pending_Edit to Pending_KJ.',
-
+                    'procurement_request_id' => $lockedRequest->procurement_request_id,
+                    'user_id' => $user->user_id,
+                    'action' => $isVerifierReturn
+                        ? 'PTJ Saved Verifier-Returned Corrections'
+                        : 'Procurement Request Resubmitted',
+                    'description' => $isVerifierReturn
+                        ? 'PTJ saved corrections to request REQ-'
+                            . str_pad($lockedRequest->procurement_request_id, 4, '0', STR_PAD_LEFT)
+                            . '. Status remains Pending_Verifier_Edit; no budget reserved.'
+                        : 'PTJ amended request and resubmitted it to KJ.',
                 ]);
 
              });
@@ -2266,6 +2224,14 @@ class ProcurementController extends Controller
                     );
             }
 
+            if ($oldPrivateFiles) {
+                try {
+                    Storage::disk('local')->delete(array_unique($oldPrivateFiles));
+                } catch (\Throwable $exception) {
+                    report($exception);
+                }
+            }
+
 
             /*
             |--------------------------------------------------------------------------
@@ -2279,26 +2245,37 @@ class ProcurementController extends Controller
             |
             */
 
-            try {
-
-                $this->aiEvaluationService
-                    ->prepareForEvaluation(
-                        $procurementRequest->fresh()
-                    );
-
-                EvaluateQuotationJob::dispatch(
-                    $procurementRequest
-                        ->procurement_request_id
-                );
-
-            } catch (\Throwable $aiQueueException) {
-
-                /*
-                | AI queue failure must not undo a valid PTJ resubmission.
-                */
-
-                report($aiQueueException);
+            // KJ returns keep the original automatic AI refresh behaviour.
+            // Verifier corrections refresh AI only when evaluated quotation data changes.
+            if (!$isVerifierReturn || $needsAiReevaluation) {
+                try {
+                    $this->aiEvaluationService->prepareForEvaluation($procurementRequest->fresh());
+                    EvaluateQuotationJob::dispatch($procurementRequest->procurement_request_id);
+                } catch (\Throwable $aiQueueException) {
+                    report($aiQueueException);
+                }
             }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Verifier-Returned Request: Continue at PTJ Evaluation
+            |--------------------------------------------------------------------------
+            */
+
+            if ($isVerifierReturn) {
+                return redirect()
+                    ->route(
+                        'ptj.procurement.edit',
+                        $procurementRequest->procurement_request_id
+                    )
+                    ->with(
+                        'success',
+                        'Corrections saved. Your request remains in correction status. '
+                        . 'Review the latest AI evaluation, select your proposed vendor, '
+                        . 'enter justification and submit the request to the Verifier again.'
+                    );
+            }
+
 
 
             /*
@@ -2329,6 +2306,9 @@ class ProcurementController extends Controller
                         $newStoredFiles
                     );
             }
+            if ($newPrivateFiles) {
+                Storage::disk('local')->delete($newPrivateFiles);
+            }
 
 
             throw $exception;
@@ -2343,6 +2323,9 @@ class ProcurementController extends Controller
                         $newStoredFiles
                     );
             }
+            if ($newPrivateFiles) {
+                Storage::disk('local')->delete($newPrivateFiles);
+            }
 
 
             report($exception);
@@ -2356,6 +2339,596 @@ class ProcurementController extends Controller
                 );
         }
     }
+    
+
+    /**
+     * Stage 2: Display PTJ Quotation Evaluation.
+     */
+    public function evaluateQuotations(
+        ProcurementRequest $procurementRequest
+    ): View {
+
+        $this->ensureRequestBelongsToLoggedInPtj(
+            $procurementRequest
+        );
+
+        if ($procurementRequest->request_status !== 'Draft') {
+            abort(
+                403,
+                'Only Draft procurement requests can be evaluated at the PTJ proposal stage.'
+            );
+        }
+
+        $procurementRequest->load([
+            'user',
+            'ptjDepartment',
+            'items',
+            'quotations.vendor',
+            'aiRecommendation',
+            'proposedQuotation.vendor',
+        ]);
+
+        return view(
+            'procurement.quotationEvaluation',
+            compact('procurementRequest')
+        );
+    }
+
+
+    /**
+     * Stage 2: Save PTJ Proposed Vendor and Justification.
+     */
+    public function saveProposedQuotation(
+        Request $request,
+        ProcurementRequest $procurementRequest
+    ) {
+
+        $user = Auth::user();
+
+        $this->ensureRequestBelongsToLoggedInPtj(
+            $procurementRequest
+        );
+
+        /*
+        |--------------------------------------------------------------------------
+        | Validation
+        |--------------------------------------------------------------------------
+        */
+
+        $validated = $request->validate(
+            [
+                'proposed_quotation_id' => [
+                    'required',
+                    'integer',
+                ],
+
+                'selection_justification' => [
+                    'required',
+                    'string',
+                ],
+                ...HigherValueSupportingDocuments::rules('supporting_documents'),
+            ],
+            [
+                'proposed_quotation_id.required' =>
+                    'Please select a vendor quotation.',
+
+                'selection_justification.required' =>
+                    'Please explain why you selected this vendor.',
+            ]
+        );
+
+        /*
+        |--------------------------------------------------------------------------
+        | Save Proposal Within Database Transaction
+        |--------------------------------------------------------------------------
+        */
+
+        $newPrivateFiles = [];
+        $oldPrivateFiles = [];
+        try {
+            DB::transaction(function () use (
+            $request,
+            &$newPrivateFiles,
+            &$oldPrivateFiles,
+            $user,
+            $procurementRequest,
+            $validated
+        ) {
+
+            $lockedRequest = ProcurementRequest::where(
+                    'procurement_request_id',
+                    $procurementRequest->procurement_request_id
+                )
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            /*
+            |--------------------------------------------------------------------------
+            | Ownership Validation
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                (int) $lockedRequest->user_id
+                    !== (int) $user->user_id
+                ||
+                (int) $lockedRequest->ptj_id
+                    !== (int) $user->ptj_id
+            ) {
+                abort(
+                    403,
+                    'You are not authorized to modify this procurement request.'
+                );
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Only Draft Requests Can Be Modified
+            |--------------------------------------------------------------------------
+            */
+
+            if ($lockedRequest->request_status !== 'Draft') {
+                throw ValidationException::withMessages([
+                    'request_status' =>
+                        'This request is no longer available for PTJ quotation selection.',
+                ]);
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Validate Selected Quotation
+            |--------------------------------------------------------------------------
+            */
+
+            $selectedQuotation = $lockedRequest
+                ->quotations()
+                ->where(
+                    'quotation_id',
+                    $validated['proposed_quotation_id']
+                )
+                ->first();
+
+            if (!$selectedQuotation) {
+                throw ValidationException::withMessages([
+                    'proposed_quotation_id' =>
+                        'The selected quotation does not belong to this procurement request.',
+                ]);
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Direct Purchase Limit
+            |--------------------------------------------------------------------------
+            */
+
+            if ((float) $selectedQuotation->total_amount > 50000) {
+                throw ValidationException::withMessages([
+                    'proposed_quotation_id' =>
+                        'The selected quotation exceeds the RM50,000 Direct Purchase limit.',
+                ]);
+            }
+
+            foreach ($lockedRequest->quotations as $quote) {
+                HigherValueSupportingDocuments::storeForQuotation(
+                    $request, $quote, 'supporting_documents.' . $quote->quotation_id,
+                    $newPrivateFiles, $oldPrivateFiles
+                );
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Save PTJ Proposal
+            |--------------------------------------------------------------------------
+            |
+            | Do not change the request status.
+            | Do not approve the quotation.
+            | Do not reserve any budget.
+            |
+            */
+
+            $lockedRequest->update([
+                'proposed_quotation_id' =>
+                    $selectedQuotation->quotation_id,
+
+                'selection_justification' =>
+                    $validated['selection_justification'],
+            ]);
+
+            /*
+            |--------------------------------------------------------------------------
+            | Audit Log
+            |--------------------------------------------------------------------------
+            */
+
+            AuditLog::create([
+                'procurement_request_id' =>
+                    $lockedRequest->procurement_request_id,
+
+                'user_id' =>
+                    $user->user_id,
+
+                'action' =>
+                    'PTJ Proposed Vendor Quotation',
+
+                'description' =>
+                    'PTJ staff proposed quotation ID '
+                    . $selectedQuotation->quotation_id
+                    . ' for request REQ-'
+                    . str_pad(
+                        $lockedRequest->procurement_request_id,
+                        4,
+                        '0',
+                        STR_PAD_LEFT
+                    )
+                    . '. Selection justification was recorded. '
+                    . 'Provisional routing: '
+                    . ProcurementValueClassifier::category(
+                        $lockedRequest->estimated_amount,
+                        $selectedQuotation->total_amount
+                    )
+                    . '. Request remains Draft and no budget was reserved.',
+            ]);
+        });
+        } catch (\Throwable $exception) {
+            if ($newPrivateFiles) {
+                Storage::disk('local')->delete($newPrivateFiles);
+            }
+            throw $exception;
+        }
+        if ($oldPrivateFiles) {
+            try {
+                Storage::disk('local')->delete(array_unique($oldPrivateFiles));
+            } catch (\Throwable $exception) {
+                report($exception); // DB already committed; do not delete new files.
+            }
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Success
+        |--------------------------------------------------------------------------
+        */
+
+        return redirect()
+            ->route(
+                'ptj.procurement.evaluate',
+                $procurementRequest->procurement_request_id
+            )
+            ->with(
+                'success',
+                'Proposed vendor and justification saved successfully. '
+                . 'The request remains Draft and has not been submitted to the Verifier.'
+            );
+    }
+
+
+    /**
+     * Submit a Draft procurement request to the PTJ Verifier.
+     *
+     * This action:
+     * 1. Saves the proposed quotation and justification.
+     * 2. Validates the PTJ budget.
+     * 3. Reserves max(estimated, proposed quotation) exactly once.
+     * 4. Changes Draft to Pending_Verifier.
+     *
+     * It does NOT approve the quotation or send it to KJ.
+     */
+    public function submitToVerifier(
+        Request $request,
+        ProcurementRequest $procurementRequest
+    ) {
+        $user = Auth::user();
+
+        $this->ensureRequestBelongsToLoggedInPtj(
+            $procurementRequest
+        );
+
+        $validated = $request->validate(
+            [
+                'proposed_quotation_id' => [
+                    'required',
+                    'integer',
+                ],
+                'selection_justification' => [
+                    'required',
+                    'string',
+                    'max:2000',
+                ],
+                ...HigherValueSupportingDocuments::rules('supporting_documents'),
+            ],
+            [
+                'proposed_quotation_id.required' =>
+                    'Please select a vendor before submitting.',
+                'selection_justification.required' =>
+                    'Please enter your vendor selection justification.',
+            ]
+        );
+
+        $newPrivateFiles = [];
+        $oldPrivateFiles = [];
+        try {
+            DB::transaction(function () use (
+            $request,
+            &$newPrivateFiles,
+            &$oldPrivateFiles,
+            $procurementRequest,
+            $validated,
+            $user
+        ) {
+            /*
+            |--------------------------------------------------------------------------
+            | 1. Lock Procurement Request
+            |--------------------------------------------------------------------------
+            */
+
+            $lockedRequest = ProcurementRequest::where(
+                    'procurement_request_id',
+                    $procurementRequest->procurement_request_id
+                )
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            /*
+            |--------------------------------------------------------------------------
+            | 2. Recheck Owner and Workflow State
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                (int) $lockedRequest->user_id !== (int) $user->user_id
+                ||
+                (int) $lockedRequest->ptj_id !== (int) $user->ptj_id
+            ) {
+                abort(
+                    403,
+                    'You are not authorized to submit this request.'
+                );
+            }
+
+            if (!in_array($lockedRequest->request_status, ['Draft', 'Pending_Verifier_Edit'], true)) {
+                throw ValidationException::withMessages([
+                    'request_status' =>
+                        'Only Draft or Verifier-returned requests can be submitted to the Verifier.',
+                ]);
+            }
+
+            // PTJ must have had a chance to review the refreshed
+            // recommendation before resubmitting a Verifier-returned request.
+            if ($lockedRequest->request_status === 'Pending_Verifier_Edit') {
+                $aiStatus = $lockedRequest->aiRecommendation?->api_status;
+                if (in_array($aiStatus, ['Pending', 'Processing'], true)) {
+                    throw ValidationException::withMessages([
+                        'ai_evaluation' => 'Gemini is still evaluating the changed quotations. Refresh the page after the evaluation finishes.',
+                    ]);
+                }
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | 3. Validate Proposed Quotation
+            |--------------------------------------------------------------------------
+            */
+
+            $proposedQuotation = $lockedRequest
+                ->quotations()
+                ->where(
+                    'quotation_id',
+                    $validated['proposed_quotation_id']
+                )
+                ->first();
+
+            if (!$proposedQuotation) {
+                throw ValidationException::withMessages([
+                    'proposed_quotation_id' =>
+                        'This quotation does not belong to the request.',
+                ]);
+            }
+
+            $quotationAmount = (float) $proposedQuotation->total_amount;
+            $estimatedAmount = (float) $lockedRequest->estimated_amount;
+
+            if (
+                $estimatedAmount <= 0
+                || $estimatedAmount > 50000
+                || $quotationAmount <= 0
+                || $quotationAmount > 50000
+            ) {
+                throw ValidationException::withMessages([
+                    'proposed_quotation_id' =>
+                        'The procurement amounts must be greater than RM0 '
+                        . 'and must not exceed the RM50,000 Direct Purchase limit.',
+                ]);
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | 4. Confirm at Least Three Distinct Vendors
+            |--------------------------------------------------------------------------
+            */
+
+            $vendorCount = $lockedRequest
+                ->quotations()
+                ->distinct()
+                ->count('vendor_id');
+
+            if ($vendorCount < 3) {
+                throw ValidationException::withMessages([
+                    'proposed_quotation_id' =>
+                        'At least three distinct vendor quotations are required.',
+                ]);
+            }
+
+            foreach ($lockedRequest->quotations as $quote) {
+                HigherValueSupportingDocuments::storeForQuotation(
+                    $request, $quote, 'supporting_documents.' . $quote->quotation_id,
+                    $newPrivateFiles, $oldPrivateFiles
+                );
+            }
+            HigherValueSupportingDocuments::ensureComplete(
+                $lockedRequest, $quotationAmount
+            );
+
+            /*
+            |--------------------------------------------------------------------------
+            | 5. Lock Current-Year PTJ Budget
+            |--------------------------------------------------------------------------
+            |
+            | Locking prevents concurrent requests from
+            | using the same available budget.
+            |--------------------------------------------------------------------------
+            */
+
+            $budget = PtjBudget::where(
+                    'ptj_id',
+                    $lockedRequest->ptj_id
+                )
+                ->where('budget_year', now()->year)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$budget) {
+                throw ValidationException::withMessages([
+                    'budget' =>
+                        'No PTJ budget record was found for the current year.',
+                ]);
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | 6. Calculate Available Budget
+            |--------------------------------------------------------------------------
+            |
+            | Available = Allocated - Used - Reserved
+            |
+            | Monetary comparisons use integer cents.
+            |--------------------------------------------------------------------------
+            */
+
+            $allocatedCents = (int) round(
+                (float) $budget->allocated_amount * 100
+            );
+
+            $usedCents = (int) round(
+                (float) $budget->used_amount * 100
+            );
+
+            $reservedCents = (int) round(
+                (float) $budget->reserved_amount * 100
+            );
+
+            $availableCents = $allocatedCents
+                - $usedCents
+                - $reservedCents;
+
+            // Hold enough for BOTH the estimate and preferred vendor.
+            $routingCents = ProcurementValueClassifier::routingCents(
+                $estimatedAmount,
+                $quotationAmount
+            );
+
+            if ($routingCents > $availableCents) {
+                throw ValidationException::withMessages([
+                    'budget' =>
+                        'Insufficient PTJ budget. Available budget: RM '
+                        . number_format(
+                            max(0, $availableCents) / 100,
+                            2
+                        )
+                        . '. Please review your request before submitting.',
+                ]);
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | 7. Reserve Routing Budget Once
+            |--------------------------------------------------------------------------
+            |
+            | Store the held amount per request, so returns, rejection
+            | and LO approval can release it without guessing.
+            |--------------------------------------------------------------------------
+            */
+
+            $newReservedAmount = (
+                $reservedCents + $routingCents
+            ) / 100;
+
+            $budget->update([
+                'reserved_amount' => $newReservedAmount,
+            ]);
+
+            /*
+            |--------------------------------------------------------------------------
+            | 8. Save Vendor Proposal and Submit to Verifier
+            |--------------------------------------------------------------------------
+            */
+
+            $lockedRequest->update([
+                'proposed_quotation_id' =>
+                    $proposedQuotation->quotation_id,
+
+                'selection_justification' =>
+                    $validated['selection_justification'],
+
+                'budget_reservation_amount' => $routingCents / 100,
+                'request_status' =>
+                    'Pending_Verifier',
+            ]);
+
+            /*
+            |--------------------------------------------------------------------------
+            | 9. Audit Log
+            |--------------------------------------------------------------------------
+            */
+
+            AuditLog::create([
+                'procurement_request_id' =>
+                    $lockedRequest->procurement_request_id,
+
+                'user_id' => $user->user_id,
+
+                'action' =>
+                    'PTJ Submitted Procurement Request to Verifier',
+
+                'description' =>
+                    'PTJ staff submitted request REQ-'
+                    . str_pad(
+                        $lockedRequest->procurement_request_id,
+                        4,
+                        '0',
+                        STR_PAD_LEFT
+                    )
+                    . ' to the PTJ Verifier. Proposed quotation ID: '
+                    . $proposedQuotation->quotation_id
+                    . '. Routing category: '
+                    . ProcurementValueClassifier::category($estimatedAmount, $quotationAmount)
+                    . '. Reserved budget (larger of estimate and proposal): RM '
+                    . number_format($routingCents / 100, 2)
+                    . '.',
+            ]);
+        });
+        } catch (\Throwable $exception) {
+            if ($newPrivateFiles) {
+                Storage::disk('local')->delete($newPrivateFiles);
+            }
+            throw $exception;
+        }
+        if ($oldPrivateFiles) {
+            try {
+                Storage::disk('local')->delete(array_unique($oldPrivateFiles));
+            } catch (\Throwable $exception) {
+                report($exception); // DB already committed; do not delete new files.
+            }
+        }
+
+        return redirect()
+            ->route('ptj.procurement.index')
+            ->with(
+                'success',
+                'Procurement request successfully submitted to the '
+                . 'PTJ Verifier. The routing amount has been reserved.'
+            );
+    }
+
 
 
     /**
