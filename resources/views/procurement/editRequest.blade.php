@@ -2869,7 +2869,6 @@ document.addEventListener('DOMContentLoaded', function () {
     calculateTotals();
 
     // A vendor proposal must reflect the most recently saved correction.
-    const correctionProposalForm = document.getElementById('correctionProposalForm');
     if (correctionProposalForm) {
         let unsavedCorrectionInputs = false;
         procurementEditForm.addEventListener('input', function () { unsavedCorrectionInputs = true; });

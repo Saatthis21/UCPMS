@@ -818,8 +818,8 @@
     {{ $verifierRoute === 'higher' ? 'Above RM20,000 — higher-value' : 'Up to RM20,000 — delegated' }}
     (RM {{ number_format($verifierRoutingAmount, 2) }}).
     @if ($verifierRoute === 'higher')
-        Additional procurement authorization will be required after departmental RQ approval.
-        The higher-value authorization stage has not yet been implemented.
+        After KJ departmental RQ approval, Urus Setia Perolehan records the official JKSH B decision.
+        Finance Officer Draft LO preparation is available only after an approved decision has been verified by Bendahari.
     @endif
 </div>
 

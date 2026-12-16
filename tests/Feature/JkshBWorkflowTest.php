@@ -315,7 +315,7 @@ class JkshBWorkflowTest extends TestCase
         ]))->assertOk();
 
         $finance = User::create([
-            'ptj_id' => null, 'staff_id' => 'F' . $req->getKey(),
+            'ptj_id' => $req->ptj_id, 'staff_id' => 'F' . $req->getKey(),
             'user_name' => 'Finance Test', 'email' => 'f' . $req->getKey() . '@example.test',
             'role' => 'finance_officer', 'password' => 'password123', 'is_active' => true,
         ]);

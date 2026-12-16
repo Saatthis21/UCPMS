@@ -853,6 +853,16 @@
 
                 </a>
 
+                <a href="{{ route('ptj.invoices.index') }}"
+                   class="nav-link {{ request()->routeIs('ptj.invoices.*') ? 'active' : '' }}">
+                    <svg viewBox="0 0 24 24" fill="none">
+                        <rect x="4" y="4" width="16" height="16" rx="2" stroke="currentColor" stroke-width="1.8"/>
+                        <path d="M8 9H16M8 13H14M8 17H12" stroke="currentColor" stroke-width="1.8"/>
+                    </svg>
+                    <span>Invoice Status</span>
+                </a>
+
+
             {{-- =================================================
                  PTJ VERIFIER NAVIGATION
             ================================================== --}}
@@ -1146,6 +1156,16 @@
                     <span>Pending LO Approvals</span>
                 </a>
 
+                <a href="{{ route('kj.invoices.index') }}"
+                   class="nav-link {{ request()->routeIs('kj.invoices.*') ? 'active' : '' }}">
+                    <svg viewBox="0 0 24 24" fill="none">
+                        <rect x="4" y="4" width="16" height="16" rx="2" stroke="currentColor" stroke-width="1.8"/>
+                        <path d="M8 9H16M8 13H14M8 17H12" stroke="currentColor" stroke-width="1.8"/>
+                    </svg>
+                    <span>Invoice Verification</span>
+                </a>
+
+
             @elseif ($role === 'finance_officer')
 
                 <a
@@ -1244,6 +1264,16 @@
                     </svg>
                     <span>Local Order Preparation</span>
                 </a>
+
+                <a href="{{ route('finance.vouchers.index') }}"
+                   class="nav-link {{ request()->routeIs('finance.vouchers.*') ? 'active' : '' }}">
+                    <svg viewBox="0 0 24 24" fill="none">
+                        <rect x="4" y="4" width="16" height="16" rx="2" stroke="currentColor" stroke-width="1.8"/>
+                        <path d="M8 9H16M8 13H14M8 17H12" stroke="currentColor" stroke-width="1.8"/>
+                    </svg>
+                    <span>Payment Vouchers</span>
+                </a>
+
 
             @elseif ($role === 'urus_setia')
 

@@ -891,9 +891,9 @@ public function showLocalOrder(
                 $request
                     ->file('do_pdf')
                     ->storeAs(
-                        'delivery_orders/do',
+                        'private_delivery_orders/do',
                         $doFileName,
-                        'public'
+                        'local'
                     );
 
 
@@ -901,11 +901,15 @@ public function showLocalOrder(
                 $request
                     ->file('invoice_pdf')
                     ->storeAs(
-                        'delivery_orders/invoices',
+                        'private_delivery_orders/invoices',
                         $invoiceFileName,
-                        'public'
+                        'local'
                     );
 
+
+            if (!$doFilePath || !$invoiceFilePath) {
+                throw new \RuntimeException('Could not store delivery documents.');
+            }
 
             /*
             |--------------------------------------------------------------------------
@@ -1046,6 +1050,7 @@ public function showLocalOrder(
 
                             'payment_status' =>
                                 'Pending',
+                            'invoice_verification_status' => 'Pending',
 
                             'delivery_date' =>
                                 $validated['delivery_date'],
@@ -1186,22 +1191,22 @@ public function showLocalOrder(
 
             if (
                 $doFilePath
-                && Storage::disk('public')
+                && Storage::disk('local')
                     ->exists($doFilePath)
             ) {
 
-                Storage::disk('public')
+                Storage::disk('local')
                     ->delete($doFilePath);
             }
 
 
             if (
                 $invoiceFilePath
-                && Storage::disk('public')
+                && Storage::disk('local')
                     ->exists($invoiceFilePath)
             ) {
 
-                Storage::disk('public')
+                Storage::disk('local')
                     ->delete($invoiceFilePath);
             }
 
@@ -1220,7 +1225,7 @@ public function showLocalOrder(
             ->route('ptj.orders.index')
             ->with(
                 'success',
-                'Delivery confirmed successfully. The Delivery Order and invoice have been recorded and sent for payment processing.'
+                'Delivery confirmed successfully. The Delivery Order and invoice have been recorded and sent to KJ for invoice verification.'
             );
     }
 
@@ -1250,7 +1255,7 @@ public function showLocalOrder(
         |
         */
 
-        $query = DeliveryOrder::query()
+        $query = DeliveryOrder::query()->readyForPayment()
             ->where(
                 'payment_status',
                 'Pending'
@@ -1400,14 +1405,14 @@ public function showLocalOrder(
         */
 
         $totalPendingPayments =
-            DeliveryOrder::where(
+            DeliveryOrder::readyForPayment()->where(
                 'payment_status',
                 'Pending'
             )->count();
 
 
         $totalPendingAmount =
-            DeliveryOrder::where(
+            DeliveryOrder::readyForPayment()->where(
                 'delivery_orders.payment_status',
                 'Pending'
             )
@@ -1662,9 +1667,151 @@ public function showLocalOrder(
     /**
      * Display the details of one pending payment.
      */
+    private function deliveryDocumentDisk(?string $path): string
+    {
+        return str_starts_with((string) $path, 'private_delivery_orders/') ? 'local' : 'public';
+    }
+
+    private function paymentReviewPrefix(): string
+    {
+        return match (auth()->user()?->role) {
+            'kj' => 'kj.invoices',
+            'ptj' => 'ptj.invoices',
+            'finance_officer' => 'finance.vouchers',
+            'bendahari' => 'bendahari.payments',
+            default => abort(403),
+        };
+    }
+
+    private function authorizePaymentReview(DeliveryOrder $delivery): void
+    {
+        $user = auth()->user();
+        abort_unless($user && $user->is_active, 403);
+        $delivery->loadMissing('localOrder.procurementRequest');
+        $procurement = $delivery->localOrder?->procurementRequest;
+        abort_unless($procurement, 404);
+        if ($user->role === 'bendahari') {
+            abort_unless($delivery->payment_status === 'Paid' ||
+                ($delivery->invoice_verification_status === 'Verified'
+                    && $delivery->invoice_verified_by && $delivery->invoice_verified_at
+                    && $delivery->voucher_file_path
+                    && ($delivery->voucher_details['generation_mode'] ?? null) === 'finance_direct'), 403);
+            return;
+        }
+        abort_unless(in_array($user->role, ['ptj', 'kj', 'finance_officer'], true)
+            && $user->ptj_id !== null && (int) $user->ptj_id === (int) $procurement->ptj_id, 403);
+        if ($user->role === 'finance_officer') {
+            abort_unless($delivery->invoice_verification_status === 'Verified' &&
+                $delivery->invoice_verified_by && $delivery->invoice_verified_at, 403);
+        }
+    }
+
+    private function authorizeFinanceVoucher(DeliveryOrder $delivery): void
+    {
+        abort_unless(auth()->user()?->role === 'finance_officer', 403);
+        $this->authorizePaymentReview($delivery);
+    }
+
+    public function invoiceWorkflowQueue(Request $request): View
+    {
+        $user = auth()->user();
+        abort_unless($user && $user->is_active && $user->ptj_id !== null
+            && in_array($user->role, ['ptj', 'kj', 'finance_officer'], true), 403);
+        $query = DeliveryOrder::query()
+            ->whereHas('localOrder.procurementRequest', fn ($q) => $q->where('ptj_id', $user->ptj_id))
+            ->with(['localOrder.procurementRequest.ptjDepartment', 'localOrder.selectedQuotation.vendor']);
+        if ($user->role === 'finance_officer') {
+            $query->where('invoice_verification_status', 'Verified')
+                ->whereNotNull('invoice_verified_by')->whereNotNull('invoice_verified_at');
+        } elseif ($user->role === 'kj') {
+            $query->where('payment_status', 'Pending');
+        }
+        $search = trim((string) $request->query('search', ''));
+        if ($search !== '') {
+            $query->where(function ($q) use ($search) {
+                $q->where('do_number', 'like', "%{$search}%")
+                    ->orWhereHas('localOrder', fn ($lo) => $lo->where('lo_number', 'like', "%{$search}%"))
+                    ->orWhereHas('localOrder.procurementRequest', fn ($r) => $r->where('request_title', 'like', "%{$search}%"));
+            });
+        }
+        $records = $query->latest('updated_at')->paginate(10)->withQueryString();
+        $prefix = $this->paymentReviewPrefix();
+        return view('execution.invoiceWorkflowQueue', compact('records', 'prefix', 'search'));
+    }
+
+    public function decideInvoice(Request $request, DeliveryOrder $deliveryOrder): RedirectResponse
+    {
+        abort_unless(auth()->user()?->role === 'kj', 403);
+        $this->authorizePaymentReview($deliveryOrder);
+        $data = $request->validate([
+            'decision' => ['required', Rule::in(['verify', 'return'])],
+            'reason' => ['required_if:decision,return', 'nullable', 'string', 'max:1000'],
+            'invoice_revision' => ['required', 'string', 'size:64'],
+        ]);
+        DB::transaction(function () use ($deliveryOrder, $data) {
+            $delivery = $this->lockPaymentRecord($deliveryOrder);
+            $this->authorizePaymentReview($delivery);
+            $this->requirePaymentCondition($delivery->payment_status === 'Pending'
+                && in_array($delivery->invoice_verification_status, [null, 'Pending'], true),
+                'This invoice is no longer awaiting verification.');
+            $this->requirePaymentCondition(hash_equals(hash('sha256', (string) $delivery->invoice_pdf_path), $data['invoice_revision']),
+                'The invoice has changed. Refresh and review the current document.');
+            if ($data['decision'] === 'verify') {
+                // Ensure delivery/LO/invoice and payable amount are valid before verification.
+                $this->paymentVoucherContext($delivery);
+                $delivery->update(['invoice_verification_status' => 'Verified',
+                    'invoice_verified_by' => auth()->id(), 'invoice_verified_at' => now(),
+                    'invoice_return_reason' => null]);
+                $this->logPaymentActivity($delivery, 'KJ Verified Invoice', 'Invoice verified for ' . $delivery->do_number . '.');
+            } else {
+                $delivery->update(['invoice_verification_status' => 'Returned',
+                    'invoice_verified_by' => null, 'invoice_verified_at' => null,
+                    'invoice_return_reason' => $data['reason']]);
+                $this->logPaymentActivity($delivery, 'KJ Returned Invoice', $data['reason']);
+            }
+        });
+        return back()->with('success', $data['decision'] === 'verify'
+            ? 'Invoice verified. Finance Officer can now prepare the payment voucher.'
+            : 'Invoice returned to PTJ for correction.');
+    }
+
+    public function resubmitInvoice(Request $request, DeliveryOrder $deliveryOrder): RedirectResponse
+    {
+        abort_unless(auth()->user()?->role === 'ptj', 403);
+        $this->authorizePaymentReview($deliveryOrder);
+        $request->validate(['invoice_pdf' => ['required', 'file', 'mimes:pdf', 'max:5120']]);
+        $newPath = null; $oldPath = null;
+        try {
+            DB::transaction(function () use ($request, $deliveryOrder, &$newPath, &$oldPath) {
+                $delivery = $this->lockPaymentRecord($deliveryOrder);
+                $this->authorizePaymentReview($delivery);
+                $this->requirePaymentCondition($delivery->payment_status === 'Pending'
+                    && $delivery->invoice_verification_status === 'Returned', 'Only returned invoices can be replaced.');
+                $oldPath = $delivery->invoice_pdf_path;
+                $newPath = 'private_delivery_orders/invoices/INV-' . Str::uuid() . '.pdf';
+                if (!Storage::disk('local')->put($newPath, $request->file('invoice_pdf')->getContent())) {
+                    throw new \RuntimeException('Could not save the corrected invoice.');
+                }
+                $delivery->update(['invoice_pdf_path' => $newPath,
+                    'invoice_verification_status' => 'Pending',
+                    'invoice_verified_by' => null, 'invoice_verified_at' => null,
+                    'invoice_return_reason' => null]);
+                $this->logPaymentActivity($delivery, 'PTJ Resubmitted Invoice', 'Corrected invoice sent to KJ for verification.');
+            });
+        } catch (\Throwable $exception) {
+            if ($newPath) Storage::disk('local')->delete($newPath);
+            throw $exception;
+        }
+        if ($oldPath) Storage::disk($this->deliveryDocumentDisk($oldPath))->delete($oldPath);
+        return back()->with('success', 'Corrected invoice submitted to KJ.');
+    }
+
+
     public function paymentDetails(
         DeliveryOrder $deliveryOrder
     ): View|RedirectResponse {
+
+        $this->authorizePaymentReview($deliveryOrder);
 
         /*
         |--------------------------------------------------------------------------
@@ -1715,7 +1862,7 @@ public function showLocalOrder(
 
             return redirect()
                 ->route(
-                    'bendahari.payments.index'
+                    $this->paymentReviewPrefix() . '.index'
                 )
                 ->with(
                     'error',
@@ -1746,7 +1893,7 @@ public function showLocalOrder(
 
             return redirect()
                 ->route(
-                    'bendahari.payments.index'
+                    $this->paymentReviewPrefix() . '.index'
                 )
                 ->with(
                     'error',
@@ -1795,12 +1942,12 @@ public function showLocalOrder(
         $quote = $lo?->selectedQuotation;
         $vendor = $quote?->vendor;
         $this->requirePaymentCondition($delivery->delivery_order_status === 'Matched'
-            && $lo?->lo_status === 'Delivered' && $request && $quote && $vendor && $request->ptjDepartment,
+            && $lo?->lo_status === 'Delivered' && $request && $request->request_status === 'Completed' && $quote && $vendor && $request->ptjDepartment,
             'A matched delivery and completed Local Order are required.');
         $this->requirePaymentCondition($lo->lo_file_path && $delivery->do_pdf_path && $delivery->invoice_pdf_path
             && Storage::disk(LocalOrderDocument::disk($lo->lo_file_path))->exists($lo->lo_file_path)
-            && Storage::disk('public')->exists($delivery->do_pdf_path)
-            && Storage::disk('public')->exists($delivery->invoice_pdf_path),
+            && Storage::disk($this->deliveryDocumentDisk($delivery->do_pdf_path))->exists($delivery->do_pdf_path)
+            && Storage::disk($this->deliveryDocumentDisk($delivery->invoice_pdf_path))->exists($delivery->invoice_pdf_path),
             'The Local Order, Delivery Order and supplier invoice PDFs must all be available.');
         $amount = ProcurementValueClassifier::cents($lo->total_amount);
         $this->requirePaymentCondition($amount > 0 && $request->approved_amount !== null
@@ -1858,7 +2005,7 @@ public function showLocalOrder(
      */
     public function generatePaymentVoucher(Request $request, DeliveryOrder $deliveryOrder): RedirectResponse
     {
-        $this->authorizePaymentBendahari();
+        $this->authorizeFinanceVoucher($deliveryOrder);
         $data = $request->validate([
             'invoice_reference' => ['required', 'string', 'max:100'],
             'voucher_revision' => ['nullable', 'string', 'size:64'],
@@ -1870,6 +2017,7 @@ public function showLocalOrder(
         try {
             DB::transaction(function () use ($deliveryOrder, $data, &$newPath, &$oldPath, &$oldEvidence) {
                 $delivery = $this->lockPaymentRecord($deliveryOrder);
+                $this->authorizeFinanceVoucher($delivery);
                 [$voucher, $items] = $this->paymentVoucherContext($delivery);
                 $existing = $delivery->voucher_details ?? [];
                 $oldPath = $delivery->voucher_file_path;
@@ -1882,7 +2030,8 @@ public function showLocalOrder(
                         'A voucher already exists or has changed. Open the current record to correct it.'
                     );
                     $this->requirePaymentCondition(
-                        $data['invoice_reference'] !== ($existing['invoice_reference'] ?? null),
+                        ($existing['generation_mode'] ?? null) !== 'finance_direct'
+                        || $data['invoice_reference'] !== ($existing['invoice_reference'] ?? null),
                         'Enter the corrected invoice reference before regenerating the voucher.'
                     );
                 } else {
@@ -1900,8 +2049,9 @@ public function showLocalOrder(
                 $voucher['confirmed_at'] = $voucher['drafted_at'];
                 $voucher['reviewed_by'] = $voucher['drafted_by'];
                 $voucher['reviewed_staff_id'] = auth()->user()->staff_id;
-                $voucher['reviewed_role'] = 'Bendahari';
-                $voucher['generation_mode'] = 'direct';
+                $voucher['reviewed_role'] = 'Finance Officer';
+                $voucher['generation_mode'] = 'finance_direct';
+                $voucher['prepared_by_user_id'] = auth()->id();
 
                 // Additional PDF display information; prefer the original LO snapshot.
                 // Keep the payment-context keys and item hashes unchanged so previously
@@ -1944,13 +2094,16 @@ public function showLocalOrder(
         if ($oldEvidence) Storage::disk('local')->delete($oldEvidence);
 
         return back()->with('success', $oldPath
-            ? 'Payment voucher regenerated. Review the corrected PDF and upload new payment evidence before payment.'
-            : 'Payment voucher generated. View and verify the PDF before uploading demonstration payment evidence.');
+            ? 'Payment voucher regenerated. Review the corrected PDF. Bendahari must upload new payment evidence before payment.'
+            : 'Payment voucher generated. Review the PDF. The voucher is now available to Bendahari for payment processing.');
     }
 
     private function requireFinalizedPaymentVoucher(DeliveryOrder $delivery): void
     {
-        $this->requirePaymentCondition(!empty($delivery->voucher_details['confirmed_at'])
+        $this->requirePaymentCondition($delivery->invoice_verification_status === 'Verified'
+            && $delivery->invoice_verified_by && $delivery->invoice_verified_at
+            && ($delivery->voucher_details['generation_mode'] ?? null) === 'finance_direct'
+            && !empty($delivery->voucher_details['confirmed_at'])
             && $delivery->voucher_file_path
             && Storage::disk('local')->exists($delivery->voucher_file_path),
             'A finalized payment voucher is required.');
@@ -1959,14 +2112,20 @@ public function showLocalOrder(
     public function uploadPaymentEvidence(Request $request, DeliveryOrder $deliveryOrder): RedirectResponse
     {
         $this->authorizePaymentBendahari();
-        $request->validate(['payment_evidence' => ['required', 'file', 'mimes:pdf', 'max:5120']]);
+        $request->validate(['payment_evidence' => ['required', 'file', 'mimes:pdf', 'max:5120'],
+            'voucher_revision' => ['required', 'string', 'size:64']]);
         $newPath = null;
         $oldPath = null;
         try {
             DB::transaction(function () use ($request, $deliveryOrder, &$newPath, &$oldPath) {
                 $delivery = $this->lockPaymentRecord($deliveryOrder);
-                $this->paymentVoucherContext($delivery);
+                [$metadata] = $this->paymentVoucherContext($delivery);
                 $this->requireFinalizedPaymentVoucher($delivery);
+                foreach ($metadata as $field => $value) {
+                    $this->requirePaymentCondition(($delivery->voucher_details[$field] ?? null) === $value, 'The finalized voucher does not match the approved order.');
+                }
+                $this->requirePaymentCondition(hash_equals(hash('sha256', $delivery->voucher_file_path), $request->input('voucher_revision')),
+                    'The voucher has changed. Review the new PDF before uploading evidence.');
                 $oldPath = $delivery->payment_evidence_path;
                 $newPath = 'payment_evidence/' . Str::uuid() . '.pdf';
                 if (!Storage::disk('local')->put($newPath, $request->file('payment_evidence')->getContent())) {
@@ -1983,13 +2142,15 @@ public function showLocalOrder(
         return back()->with('success', 'Demonstration payment evidence saved.');
     }
 
-    public function markAsPaid(DeliveryOrder $deliveryOrder): RedirectResponse
+    public function markAsPaid(Request $request, DeliveryOrder $deliveryOrder): RedirectResponse
     {
         $this->authorizePaymentBendahari();
-        DB::transaction(function () use ($deliveryOrder) {
+        DB::transaction(function () use ($request, $deliveryOrder) {
             $delivery = $this->lockPaymentRecord($deliveryOrder);
             [$metadata] = $this->paymentVoucherContext($delivery);
             $this->requireFinalizedPaymentVoucher($delivery);
+            $this->requirePaymentCondition(hash_equals(hash('sha256', $delivery->voucher_file_path), (string) $request->input('voucher_revision')),
+                'The voucher has changed. Review the current voucher before recording payment.');
             foreach ($metadata as $field => $value) {
                 $this->requirePaymentCondition(($delivery->voucher_details[$field] ?? null) === $value, 'The finalized voucher does not match the approved order.');
             }
@@ -2005,7 +2166,6 @@ public function showLocalOrder(
 
     private function paymentPdfResponse(?string $path, string $name, bool $download = false): BinaryFileResponse
     {
-        $this->authorizePaymentBendahari();
         abort_unless($path && Storage::disk('local')->exists($path), 404);
         $headers = ['Content-Type' => 'application/pdf', 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];
         $file = Storage::disk('local')->path($path);
@@ -2015,16 +2175,25 @@ public function showLocalOrder(
 
     public function viewPaymentVoucher(DeliveryOrder $deliveryOrder): BinaryFileResponse
     {
+        $this->authorizePaymentReview($deliveryOrder);
+        abort_unless(in_array(auth()->user()->role, ['finance_officer', 'bendahari'], true), 403);
+
         return $this->paymentPdfResponse($deliveryOrder->voucher_file_path, 'Voucher-' . $deliveryOrder->getKey() . '.pdf');
     }
 
     public function downloadPaymentVoucher(DeliveryOrder $deliveryOrder): BinaryFileResponse
     {
+        $this->authorizePaymentReview($deliveryOrder);
+        abort_unless(in_array(auth()->user()->role, ['finance_officer', 'bendahari'], true), 403);
+
         return $this->paymentPdfResponse($deliveryOrder->voucher_file_path, ($deliveryOrder->voucher_details['number'] ?? 'Voucher-' . $deliveryOrder->getKey()) . '.pdf', true);
     }
 
     public function viewPaymentEvidence(DeliveryOrder $deliveryOrder): BinaryFileResponse
     {
+        $this->authorizePaymentBendahari();
+        $this->authorizePaymentReview($deliveryOrder);
+
         return $this->paymentPdfResponse($deliveryOrder->payment_evidence_path, 'Payment-Evidence-' . $deliveryOrder->getKey() . '.pdf');
     }
 
@@ -2035,6 +2204,8 @@ public function showLocalOrder(
     public function viewPaymentLocalOrder(
         DeliveryOrder $deliveryOrder
     ): BinaryFileResponse {
+        $this->authorizePaymentReview($deliveryOrder);
+
 
         $deliveryOrder->load([
             'localOrder',
@@ -2066,6 +2237,8 @@ public function showLocalOrder(
                 'Content-Type' =>
                     'application/pdf',
 
+                'Cache-Control' => 'private, no-store, no-cache, must-revalidate',
+                'Pragma' => 'no-cache',
                 'Content-Disposition' =>
                     'inline; filename="'
                     . $localOrder->lo_number
@@ -2081,6 +2254,8 @@ public function showLocalOrder(
     public function viewDeliveryOrderDocument(
         DeliveryOrder $deliveryOrder
     ): BinaryFileResponse {
+        $this->authorizePaymentReview($deliveryOrder);
+
 
         abort_if(
             !$deliveryOrder->do_pdf_path,
@@ -2089,19 +2264,21 @@ public function showLocalOrder(
 
 
         abort_if(
-            !Storage::disk('public')
+            !Storage::disk($this->deliveryDocumentDisk($deliveryOrder->do_pdf_path))
                 ->exists($deliveryOrder->do_pdf_path),
             404
         );
 
 
         return response()->file(
-            Storage::disk('public')
+            Storage::disk($this->deliveryDocumentDisk($deliveryOrder->do_pdf_path))
                 ->path($deliveryOrder->do_pdf_path),
             [
                 'Content-Type' =>
                     'application/pdf',
 
+                'Cache-Control' => 'private, no-store, no-cache, must-revalidate',
+                'Pragma' => 'no-cache',
                 'Content-Disposition' =>
                     'inline; filename="'
                     . $deliveryOrder->do_number
@@ -2117,6 +2294,8 @@ public function showLocalOrder(
     public function viewInvoiceDocument(
         DeliveryOrder $deliveryOrder
     ): BinaryFileResponse {
+        $this->authorizePaymentReview($deliveryOrder);
+
 
         abort_if(
             !$deliveryOrder->invoice_pdf_path,
@@ -2125,7 +2304,7 @@ public function showLocalOrder(
 
 
         abort_if(
-            !Storage::disk('public')
+            !Storage::disk($this->deliveryDocumentDisk($deliveryOrder->invoice_pdf_path))
                 ->exists(
                     $deliveryOrder->invoice_pdf_path
                 ),
@@ -2134,7 +2313,7 @@ public function showLocalOrder(
 
 
         return response()->file(
-            Storage::disk('public')
+            Storage::disk($this->deliveryDocumentDisk($deliveryOrder->invoice_pdf_path))
                 ->path(
                     $deliveryOrder->invoice_pdf_path
                 ),
@@ -2142,6 +2321,8 @@ public function showLocalOrder(
                 'Content-Type' =>
                     'application/pdf',
 
+                'Cache-Control' => 'private, no-store, no-cache, must-revalidate',
+                'Pragma' => 'no-cache',
                 'Content-Disposition' =>
                     'inline; filename="Invoice-'
                     . $deliveryOrder
@@ -2162,15 +2343,17 @@ public function showLocalOrder(
 
         abort_if(
             !$deliveryOrder->do_pdf_path
-            || !Storage::disk('public')->exists($deliveryOrder->do_pdf_path),
+            || !Storage::disk($this->deliveryDocumentDisk($deliveryOrder->do_pdf_path))->exists($deliveryOrder->do_pdf_path),
             404,
             'Delivery Order PDF not found.'
         );
 
         return response()->file(
-            Storage::disk('public')->path($deliveryOrder->do_pdf_path),
+            Storage::disk($this->deliveryDocumentDisk($deliveryOrder->do_pdf_path))->path($deliveryOrder->do_pdf_path),
             [
                 'Content-Type' => 'application/pdf',
+                'Cache-Control' => 'private, no-store, no-cache, must-revalidate',
+                'Pragma' => 'no-cache',
                 'Content-Disposition' => 'inline; filename="'
                     . $deliveryOrder->do_number . '.pdf"',
             ]
@@ -2188,15 +2371,17 @@ public function showLocalOrder(
 
         abort_if(
             !$deliveryOrder->invoice_pdf_path
-            || !Storage::disk('public')->exists($deliveryOrder->invoice_pdf_path),
+            || !Storage::disk($this->deliveryDocumentDisk($deliveryOrder->invoice_pdf_path))->exists($deliveryOrder->invoice_pdf_path),
             404,
             'Invoice PDF not found.'
         );
 
         return response()->file(
-            Storage::disk('public')->path($deliveryOrder->invoice_pdf_path),
+            Storage::disk($this->deliveryDocumentDisk($deliveryOrder->invoice_pdf_path))->path($deliveryOrder->invoice_pdf_path),
             [
                 'Content-Type' => 'application/pdf',
+                'Cache-Control' => 'private, no-store, no-cache, must-revalidate',
+                'Pragma' => 'no-cache',
                 'Content-Disposition' => 'inline; filename="Invoice-'
                     . $deliveryOrder->delivery_order_id . '.pdf"',
             ]
@@ -2217,6 +2402,7 @@ public function showLocalOrder(
 
         abort_unless(
             $procurementRequest
+            && auth()->user()->ptj_id !== null
             && (int) $procurementRequest->ptj_id
                 === (int) auth()->user()->ptj_id,
             403,

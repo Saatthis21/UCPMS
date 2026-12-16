@@ -24,6 +24,10 @@ class DeliveryOrder extends Model
         'voucher_file_path',
         'payment_evidence_path',
         'paid_at',
+        'invoice_verification_status',
+        'invoice_verified_by',
+        'invoice_verified_at',
+        'invoice_return_reason',
     ];
 
     protected $casts = [
@@ -31,7 +35,22 @@ class DeliveryOrder extends Model
         'vendor_rating' => 'integer',
         'voucher_details' => 'array',
         'paid_at' => 'datetime',
+        'invoice_verified_at' => 'datetime',
     ];
+
+    public function invoiceVerifier(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'invoice_verified_by', 'user_id');
+    }
+
+    public function scopeReadyForPayment($query)
+    {
+        return $query->where('invoice_verification_status', 'Verified')
+            ->whereNotNull('invoice_verified_by')
+            ->whereNotNull('invoice_verified_at')
+            ->whereNotNull('voucher_file_path')
+            ->where('voucher_details->generation_mode', 'finance_direct');
+    }
 
     public function localOrder(): BelongsTo
     {

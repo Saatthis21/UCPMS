@@ -942,8 +942,7 @@
 
             <div class="toolbar-description">
 
-                Completed PTJ deliveries with
-                payment status Pending.
+                KJ-verified deliveries with a prepared Finance Officer voucher and payment status Pending.
 
             </div>
 

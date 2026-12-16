@@ -1608,8 +1608,8 @@
             {{ $kjRoute === 'higher' ? 'Above RM20,000 — higher-value' : 'Up to RM20,000 — delegated' }}
             (RM {{ number_format($kjRoutingCents / 100, 2) }}).
             @if ($kjRoute === 'higher')
-                KJ approval is for the departmental RQ only. Additional higher-value authorization
-                is required before Finance Officer LO generation; that stage is still under development.
+                KJ approval is for the departmental RQ only. Urus Setia Perolehan records the official JKSH B decision.
+                Finance Officer Draft LO preparation is available only after an approved decision has been verified by Bendahari.
             @endif
         </div>
     </div>
@@ -2137,16 +2137,16 @@
                                 
                             Approving this request confirms the PTJ-proposed quotation for departmental RQ approval.
 
-                            For procurement up to RM20,000, the request can proceed to Finance Officer LO generation.
+                            For a routing amount up to RM20,000, the request can proceed to Finance Officer Draft LO preparation.
 
-                            For procurement above RM20,000, additional higher-value authorization is required before LO generation.
+                            For a routing amount above RM20,000, Urus Setia Perolehan records the official JKSH B decision. Draft LO preparation requires an approved decision verified by Bendahari.
 
                             To request a different vendor, return the request to PTJ for correction.
 
                             @else
-                                Approving this request will use the selected
-                                quotation as the confirmed procurement amount
-                                and forward the request to Bendahari.
+                                Approving this request confirms the selected quotation.
+                                The procurement route is determined by the higher of the estimated amount and the selected quotation amount.
+                                Eligible lower-value requests proceed to Finance Officer Draft LO preparation; higher-value requests require the official JKSH B decision recorded by Urus Setia Perolehan and verified by Bendahari before Draft LO preparation.
                             @endif
 
                         @endif

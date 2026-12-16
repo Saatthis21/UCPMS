@@ -91,7 +91,7 @@
 <div class="fo-dashboard">
     <header class="fo-header">
         <h1>Finance Officer Dashboard</h1>
-        <p>Welcome, {{ auth()->user()->user_name }}. Prepare Local Orders for eligible procurement requests.</p>
+        <p>Welcome, {{ auth()->user()->user_name }}. Prepare Local Orders and payment vouchers for your assigned PTJ.</p>
         <p><strong>Assigned PTJ:</strong> {{ auth()->user()->ptjDepartment?->department_name ?? 'Unassigned' }}</p>
     </header>
 
@@ -109,8 +109,17 @@
     </section>
 
     
+    @if (auth()->user()->ptj_id !== null)
     <section class="fo-panel">
-        <h2>How this stage works</h2>
+        <span class="fo-label">Finance Officer · Payment Preparation</span>
+        <h2>Payment Vouchers</h2>
+        <p>Review KJ-verified invoices from your assigned PTJ and generate payment vouchers for Bendahari.</p>
+        <a href="{{ route('finance.vouchers.index') }}" class="fo-action">Open Payment Vouchers</a>
+    </section>
+    @endif
+    <section class="fo-panel">
+        <h2>How your workflow works</h2>
+        <h3 style="margin:0 0 8px;font-size:14px;color:var(--navy);">Local Order Preparation</h3>
         <ol class="fo-steps">
             <li>Review an eligible lower-value KJ-approved request or higher-value verified JKSH B approval.</li>
             <li>Prepare the Draft Local Order using the final approved vendor, quotation and amount.</li>
@@ -120,6 +129,13 @@
         <div class="fo-note" style="margin-top:16px;">
             Higher-value requests are eligible only after JKSH B approval has been verified by Bendahari. Routing remains higher-value when the original procurement value exceeds RM20,000, even if the final selected quotation is RM20,000 or less.
         </div>
+        <h3 style="margin:22px 0 8px;font-size:14px;color:var(--navy);">Payment Voucher Preparation</h3>
+        <ol class="fo-steps">
+            <li>Open a KJ-verified invoice from your assigned PTJ.</li>
+            <li>Review the Local Order, Delivery Order, supplier invoice and approved amount.</li>
+            <li>Enter the supplier invoice reference and generate the payment voucher.</li>
+            <li>Bendahari reviews the prepared voucher and records simulated payment. The Finance Officer does not execute payment.</li>
+        </ol>
     </section>
 </div>
 @endsection

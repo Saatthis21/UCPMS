@@ -227,6 +227,7 @@ class ProcurementController extends Controller
         */
 
         $procurementRequests = $query
+            ->with('localOrder.deliveryOrder')
             ->latest('created_at')
             ->paginate(5)
             ->withQueryString();
@@ -371,6 +372,40 @@ class ProcurementController extends Controller
             ]);
             break;
 
+        case 'in-progress':
+            $query->where(function ($q) {
+                $q->whereIn('request_status', [
+                    'Approved_Bendahari',
+                    'LO_Generated',
+                ])->orWhere(function ($deliveryPending) {
+                    $deliveryPending->where('request_status', 'Completed')
+                        ->whereHas('localOrder.deliveryOrder')
+                        ->whereDoesntHave('localOrder.deliveryOrder', function ($delivery) {
+                            $delivery->where('payment_status', 'Paid');
+                        });
+                });
+            });
+            break;
+
+        case 'completed':
+            // Match the displayed label, retaining the existing legacy
+            // behaviour for records without an associated delivery.
+            $query->where('request_status', 'Completed')
+                ->where(function ($q) {
+                    $q->whereHas('localOrder.deliveryOrder', function ($delivery) {
+                        $delivery->where('payment_status', 'Paid');
+                    })->orWhereDoesntHave('localOrder.deliveryOrder');
+                });
+            break;
+
+        case 'rejected':
+            $query->whereIn('request_status', [
+                'Rejected_KJ',
+                'Rejected_JKSH',
+                'Rejected_Bendahari',
+            ]);
+            break;
+
         default:
             // "All" - no additional status condition.
             break;
@@ -409,6 +444,7 @@ class ProcurementController extends Controller
     |--------------------------------------------------------------------------
     */
     $procurementRequests = $query
+        ->with('localOrder.deliveryOrder')
         ->latest('created_at')
         ->paginate(10)
         ->withQueryString();

@@ -937,6 +937,16 @@
                                 'label' => $procurementRequest->request_status,
                                 'class' => 'status-neutral',
                             ];
+                        // Match the request details page without changing the stored status.
+                        $delivery = $procurementRequest->localOrder?->deliveryOrder;
+                        if ($procurementRequest->request_status === 'Completed'
+                            && $delivery
+                            && $delivery->payment_status !== 'Paid') {
+                            $displayStatus = [
+                                'label' => 'Delivery Confirmed',
+                                'class' => 'status-success',
+                            ];
+                        }
                         if ($procurementRequest->request_status === 'Approved_KJ') {
                             $isHigherValue = \App\Services\ProcurementValueClassifier::category(
                                 $procurementRequest->estimated_amount,

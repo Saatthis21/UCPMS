@@ -841,7 +841,7 @@
         <div class="page-description">
 
             Record the physical delivery, upload the vendor
-            documents and submit the order for payment processing.
+            documents and submit the invoice for KJ verification.
 
         </div>
 

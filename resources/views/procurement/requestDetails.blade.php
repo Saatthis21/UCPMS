@@ -277,6 +277,17 @@
         font-size: 11px;
     }
 
+    .invoice-progress-summary {
+        display:flex; align-items:center; justify-content:space-between; gap:16px;
+        flex-wrap:wrap; margin-top:18px; padding:14px;
+        border-top:1px solid var(--border); background:var(--primary-soft);
+        border-radius:10px; color:var(--navy);
+    }
+    .invoice-progress-entry { display:flex; flex-direction:column; gap:5px; }
+    .invoice-progress-entry .status-badge { align-self:flex-start; white-space:normal; }
+    .invoice-progress-link { display:inline-block; border-radius:8px; background:var(--primary); color:#fff; padding:9px 13px; font-size:12px; font-weight:700; }
+    .invoice-progress-link:hover { background:var(--primary-dark); color:#fff; }
+
     .progress-track {
         display: grid;
 
@@ -956,6 +967,39 @@
             'label' => $procurementRequest->request_status,
             'class' => 'status-neutral',
         ];
+    // Delivery is complete before the separate invoice/payment workflow begins.
+    $progressDelivery = $procurementRequest->localOrder?->deliveryOrder;
+    $showInvoiceProgress = $progressDelivery
+        && $procurementRequest->request_status === 'Completed';
+    if ($showInvoiceProgress) {
+        $progressPaid = $progressDelivery->payment_status === 'Paid';
+        $progressInvoice = $progressDelivery->invoice_verification_status ?? ($progressPaid ? 'Historical' : 'Pending');
+        $progressVoucherReady = $progressInvoice === 'Verified' && !empty($progressDelivery->voucher_details['confirmed_at']) && $progressDelivery->voucher_file_path
+            && ($progressDelivery->voucher_details['generation_mode'] ?? null) === 'finance_direct';
+        $progressInvoiceLabel = match ($progressInvoice) {
+            'Pending' => 'Pending KJ Verification',
+            'Returned' => 'Correction Required',
+            'Historical' => 'Historical',
+            default => $progressInvoice,
+        };
+        $progressInvoiceClass = match ($progressInvoice) {
+            'Pending' => 'status-warning',
+            'Returned' => 'status-danger',
+            'Verified' => 'status-success',
+            default => 'status-neutral',
+        };
+        $progressPaymentLabel = match (true) {
+            $progressPaid => 'Paid',
+            $progressInvoice === 'Returned' => 'Awaiting invoice correction',
+            $progressInvoice !== 'Verified' => 'Awaiting invoice verification',
+            $progressVoucherReady => 'Awaiting Bendahari payment',
+            default => 'Awaiting voucher preparation',
+        };
+        if (!$progressPaid) {
+            // Presentation only; the existing request status stays Completed.
+            $displayStatus = ['label' => 'Delivery Confirmed', 'class' => 'status-success'];
+        }
+    }
     $routingCategory = \App\Services\ProcurementValueClassifier::category(
         $procurementRequest->estimated_amount,
         $procurementRequest->approved_amount ?? $procurementRequest->proposedQuotation?->total_amount
@@ -1266,7 +1310,13 @@
 @elseif ($procurementRequest->request_status === 'Completed')
 
     <div class="status-notice info" style="background: var(--success-soft); color: var(--success);">
-        This procurement is complete. Delivery was confirmed and all records are shown below.
+        @if ($showInvoiceProgress && !$progressPaid)
+            Delivery confirmed. Track invoice verification and payment progress below.
+        @elseif ($showInvoiceProgress && $progressPaid)
+            Delivery confirmed and payment recorded.
+        @else
+            Delivery processing is complete.
+        @endif
     </div>
 
 @endif
@@ -1354,7 +1404,7 @@
         </div>
 
         <div class="progress-subtitle">
-            Current position of this request in the Procure-to-Pay workflow.
+            Track procurement, delivery, invoice verification and payment.
         </div>
 
     </div>
@@ -1391,6 +1441,20 @@
         @endforeach
 
     </div>
+
+    @if ($showInvoiceProgress)
+        <div class="invoice-progress-summary">
+            <div class="invoice-progress-entry">
+                <span class="summary-label">Invoice Verification</span>
+                <span class="status-badge {{ $progressInvoiceClass }}"><span class="status-dot"></span>{{ $progressInvoiceLabel }}</span>
+            </div>
+            <div class="invoice-progress-entry">
+                <span class="summary-label">Payment Progress</span>
+                <span class="status-badge {{ $progressPaid ? 'status-success' : 'status-warning' }}"><span class="status-dot"></span>{{ $progressPaymentLabel }}</span>
+            </div>
+            <a class="invoice-progress-link" href="{{ route('ptj.invoices.show', $progressDelivery) }}">{{ !$progressPaid && $progressInvoice === 'Returned' ? 'Correct Invoice' : 'View Invoice Details' }}</a>
+        </div>
+    @endif
 
 </div>
 
@@ -1983,7 +2047,7 @@
                 <div class="detail-field">
                     <div class="detail-label">Payment Status</div>
                     <div class="detail-value">
-                        {{ $deliveryOrder->payment_status === 'Paid' ? 'Paid' : 'Processing by Finance' }}
+                        {{ $deliveryOrder->payment_status === 'Paid' ? 'Paid' : 'Pending' }}
                     </div>
                 </div>
 

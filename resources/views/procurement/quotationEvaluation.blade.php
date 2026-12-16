@@ -320,7 +320,10 @@
         color: #536177;
         font-size: 12px;
         line-height: 1.7;
-        white-space: pre-wrap;
+        white-space: normal;
+        text-align: justify;
+        text-indent: 0;
+        overflow-wrap: anywhere;
     }
 
     .notice {

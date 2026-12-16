@@ -25,8 +25,8 @@ class LocalOrderDocumentWorkflowTest extends TestCase
     {
         parent::setUp();
         if (config('database.default') !== 'mysql'
-            || !str_ends_with((string) config('database.connections.mysql.database'), '_test')) {
-            $this->markTestSkipped('Use an isolated MySQL database ending in _test.');
+            || config('database.connections.mysql.database') !== 'ucpms_testing') {
+            $this->markTestSkipped('Use the isolated ucpms_testing MySQL database.');
         }
         if (!Schema::hasTable('local_order_items') || !Schema::hasColumn('users', 'signature_path')) {
             $this->markTestSkipped('Apply Phase 1 and the electronic-signature migration to the isolated test database first.');

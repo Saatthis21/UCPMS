@@ -577,6 +577,17 @@
         line-height: 1.5;
     }
 
+    .invoice-state {
+        padding: 12px;
+        border-radius: 10px;
+        background: #f0f5fa;
+        color: #59677e;
+        overflow-wrap: anywhere;
+    }
+    .invoice-state.pending { background: #fff7db; color: #926500; }
+    .invoice-state.returned { background: #fff0f0; color: #b42318; }
+    .invoice-state.verified { background: var(--success-soft); color: var(--success); }
+
     .mark-paid-button {
         width: 100%;
         min-height: 44px;
@@ -717,97 +728,31 @@
      HEADER
 ========================================================= --}}
 
+@php
+    $role = auth()->user()->role;
+    $isBendahari = $role === 'bendahari';
+    $isFinance = $role === 'finance_officer';
+    $isKj = $role === 'kj';
+    $isPtj = $role === 'ptj';
+    $prefix = match ($role) {
+        'kj' => 'kj.invoices',
+        'ptj' => 'ptj.invoices',
+        'finance_officer' => 'finance.vouchers',
+        default => 'bendahari.payments',
+    };
+    $paid = $deliveryOrder->payment_status === 'Paid';
+    $invoiceStatus = $deliveryOrder->invoice_verification_status ?? ($paid ? 'Historical' : 'Pending');
+    $backRoute = $isBendahari && $paid ? 'bendahari.payments.history' : $prefix . '.index';
+    $pageTitle = $isKj ? 'Invoice Verification' : ($isPtj ? 'Invoice Status' : ($isFinance ? 'Payment Voucher Preparation' : 'Financial Review'));
+@endphp
 <div class="review-header">
-
     <div>
-
-        <div class="breadcrumb">
-
-            <a href="{{ route('bendahari.dashboard') }}">
-                Dashboard
-            </a>
-
-            &nbsp;›&nbsp;
-
-            <a
-            href="{{
-                $deliveryOrder->payment_status === 'Paid'
-                    ? route('bendahari.payments.history')
-                    : route('bendahari.payments.index')
-            }}"
-        >
-            {{
-                $deliveryOrder->payment_status === 'Paid'
-                    ? 'Payment History'
-                    : 'Pending Payments'
-            }}
-        </a>
-
-            &nbsp;›&nbsp;
-
-            Financial Review
-
-        </div>
-
-
-        <h1 class="review-title">
-
-            Financial Review:
-            REQ-{{
-                str_pad(
-                    $procurementRequest
-                        ->procurement_request_id,
-                    4,
-                    '0',
-                    STR_PAD_LEFT
-                )
-            }}
-
-        </h1>
-
-
-        <div class="review-subtitle">
-
-            @if ($deliveryOrder->payment_status === 'Paid')
-
-                Review the completed payment record,
-                delivery information and supporting documents.
-
-            @else
-
-                Review the completed delivery and supporting
-                documents before recording the external payment
-                as completed.
-
-            @endif
-
-        </div>
-
+        <div class="breadcrumb"><a href="{{ route($backRoute) }}">Back to list</a> › {{ $pageTitle }}</div>
+        <h1 class="review-title">{{ $pageTitle }}: REQ-{{ str_pad($procurementRequest->procurement_request_id, 4, '0', STR_PAD_LEFT) }}</h1>
+        <div class="review-subtitle">{{ $isPtj ? 'Check invoice progress and submit a corrected invoice if required.' : 'Review the delivery and supporting documents. Payment status remains separate from invoice verification.' }}</div>
     </div>
-
-
-    <div class="header-actions">
-
-        <a
-            href="{{
-                $deliveryOrder->payment_status === 'Paid'
-                    ? route('bendahari.payments.history')
-                    : route('bendahari.payments.index')
-            }}"
-            class="back-button"
-        >
-            {{
-                $deliveryOrder->payment_status === 'Paid'
-                    ? '← Back to Payment History'
-                    : '← Back to Payments'
-            }}
-        </a>
-
-    </div>
-
+    <div class="header-actions"><a href="{{ route($backRoute) }}" class="back-button">← Back to list</a></div>
 </div>
-
-
 
 {{-- =========================================================
      STATUS STRIP
@@ -849,14 +794,14 @@
     <div class="status-group">
 
         <span class="status-label">
-            Procurement Status
+            Delivery Status
         </span>
 
-        <span class="status-badge status-completed">
+        <span class="status-badge {{ $deliveryOrder->delivery_order_status === 'Matched' ? 'status-completed' : 'status-pending' }}">
 
             <span class="status-dot"></span>
 
-            Completed
+            {{ $deliveryOrder->delivery_order_status === 'Matched' ? 'Confirmed' : ($deliveryOrder->delivery_order_status ?? 'Not recorded') }}
 
         </span>
 
@@ -1107,7 +1052,7 @@
                     <a
                         href="{{
                             route(
-                                'bendahari.payments.local-order',
+                                $prefix . '.local-order',
                                 $deliveryOrder
                                     ->delivery_order_id
                             )
@@ -1164,7 +1109,7 @@
                     <a
                         href="{{
                             route(
-                                'bendahari.payments.delivery-order',
+                                $prefix . '.delivery-order',
                                 $deliveryOrder
                                     ->delivery_order_id
                             )
@@ -1221,7 +1166,7 @@
                     <a
                         href="{{
                             route(
-                                'bendahari.payments.invoice',
+                                $prefix . '.invoice',
                                 $deliveryOrder
                                     ->delivery_order_id
                             )
@@ -1251,15 +1196,22 @@
 @php
     $voucher = $deliveryOrder->voucher_details;
     $paid = $deliveryOrder->payment_status === 'Paid';
-    $prepared = !empty($voucher['confirmed_at']) && $deliveryOrder->voucher_file_path;
+    $prepared = !empty($voucher['confirmed_at']) && $deliveryOrder->voucher_file_path
+        && ($paid || ($voucher['generation_mode'] ?? null) === 'finance_direct');
     $evidence = (bool) $deliveryOrder->payment_evidence_path;
     $paymentId = $deliveryOrder->getKey();
 @endphp
 
 <aside class="payment-action-panel">
     <div class="action-panel-header">
-        <div class="action-panel-title">{{ $paid ? 'Payment Record' : 'Payment Processing' }}</div>
-        <div class="action-panel-description">{{ $paid ? 'View the recorded payment and supporting documents.' : 'Review the supporting documents, generate the voucher and record the simulated payment.' }}</div>
+        <div class="action-panel-title">{{ $pageTitle }}</div>
+        <div class="action-panel-description">{{ match (true) {
+            $isPtj => 'Track verification and payment progress.',
+            $paid => 'View the recorded payment and supporting documents.',
+            $isKj => 'Review the documents and record the invoice verification decision.',
+            $isFinance => 'Review the verified invoice and prepare the payment voucher.',
+            default => 'Review the documents, upload demonstration evidence and record simulated payment.',
+        } }}</div>
     </div>
     <div class="action-panel-body" style="font-size:13px;line-height:1.5;">
         @if (session('success'))
@@ -1273,31 +1225,81 @@
             </div>
         @endif
 
+        @unless ($isPtj)
         <div class="delivery-reference" style="margin-top:0;">
             <div class="delivery-row"><span class="delivery-row-label">Payment Status</span><strong>{{ $deliveryOrder->payment_status }}</strong></div>
             <div class="delivery-row"><span class="delivery-row-label">Delivery Status</span><strong>{{ $deliveryOrder->delivery_order_status }}</strong></div>
             <div class="delivery-row"><span class="delivery-row-label">LO Status</span><strong>{{ $localOrder->lo_status }}</strong></div>
         </div>
 
+        @endunless
+        <h3 style="font-size:14px;margin:20px 0 8px;">Invoice Verification</h3>
+        <div class="invoice-state {{ strtolower($invoiceStatus) }}">
+            <strong>{{ match ($invoiceStatus) {
+                'Pending' => 'Pending KJ Verification',
+                'Returned' => 'Correction Required',
+                'Historical' => 'Historical',
+                default => $invoiceStatus,
+            } }}</strong>
+            @if ($isPtj && $invoiceStatus === 'Historical')
+                <div>Verification was not recorded under the current workflow.</div>
+            @endif
+            @if ($deliveryOrder->invoice_verified_at)
+                <div>Verified by {{ $deliveryOrder->invoiceVerifier?->user_name ?? 'Recorded KJ' }} · {{ $deliveryOrder->invoice_verified_at->format('d M Y, H:i') }}</div>
+            @endif
+            @if ($deliveryOrder->invoice_return_reason)
+                <div>Return reason: {{ $deliveryOrder->invoice_return_reason }}</div>
+            @endif
+        </div>
+        @if ($isPtj)
+            <h3 style="font-size:14px;margin:20px 0 8px;">Payment Progress</h3>
+            <p>{{ match (true) {
+                $paid => 'Paid',
+                $invoiceStatus === 'Returned' => 'Awaiting invoice correction',
+                $invoiceStatus !== 'Verified' => 'Awaiting invoice verification',
+                $prepared => 'Awaiting Bendahari payment',
+                default => 'Awaiting voucher preparation',
+            } }}</p>
+            <a class="document-button" href="{{ route('ptj.procurement.show', $procurementRequest) }}">View Procurement Request</a>
+        @endif
+        @if ($isKj && !$paid && $invoiceStatus === 'Pending')
+            <p>Review the LO, DO and supplier invoice. Verify only if the documents match.</p>
+            <form method="POST" action="{{ route('kj.invoices.decision', $paymentId) }}">
+                @csrf
+                <input type="hidden" name="invoice_revision" value="{{ hash('sha256', (string) $deliveryOrder->invoice_pdf_path) }}">
+                <button name="decision" value="verify" class="mark-paid-button" type="submit">Verify Invoice</button>
+                <label for="reason" style="display:block;margin-top:12px;">Reason if returning for correction</label>
+                <textarea name="reason" id="reason" rows="3" maxlength="1000" style="width:100%;border:1px solid #d9e2eb;border-radius:8px;padding:8px;">{{ old('reason') }}</textarea>
+                <button name="decision" value="return" class="document-button" type="submit">Return to PTJ</button>
+            </form>
+        @elseif ($isPtj && !$paid && $invoiceStatus === 'Returned')
+            <form method="POST" enctype="multipart/form-data" action="{{ route('ptj.invoices.resubmit', $paymentId) }}">
+                @csrf
+                <label for="corrected_invoice">Upload corrected supplier invoice (PDF, max 5 MB)</label>
+                <input type="file" name="invoice_pdf" id="corrected_invoice" required accept="application/pdf,.pdf" style="width:100%;margin:8px 0;">
+                <button type="submit" class="mark-paid-button">Resubmit to KJ</button>
+            </form>
+        @endif
+        @if ($isFinance || $isBendahari)
         <h3 style="font-size:14px;margin:20px 0 8px;">1. Payment Voucher</h3>
         @if ($prepared)
             <div class="payment-check" style="display:block;">
                 <strong>{{ $voucher['number'] }}</strong>
                 <div>Prepared · {{ \Illuminate\Support\Carbon::parse($voucher['confirmed_at'])->format('d M Y, H:i') }}</div>
-                <div>{{ ($voucher['generation_mode'] ?? null) === 'direct' ? 'Generated by:' : 'Reviewed by:' }} {{ $voucher['reviewed_by'] }}</div>
+                <div>{{ in_array($voucher['generation_mode'] ?? null, ['direct', 'finance_direct'], true) ? 'Generated by:' : 'Reviewed by:' }} {{ $voucher['reviewed_by'] }}</div>
                 <div>Invoice: {{ $voucher['invoice_reference'] }}</div>
                 <div><strong>RM {{ number_format($voucher['amount_cents'] / 100, 2) }}</strong></div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
-                    <a class="document-button" target="_blank" rel="noopener" href="{{ route('bendahari.payments.voucher.view', $paymentId) }}">View Voucher</a>
-                    <a class="document-button" href="{{ route('bendahari.payments.voucher.download', $paymentId) }}">Download PDF</a>
+                    <a class="document-button" target="_blank" rel="noopener" href="{{ route($prefix . '.voucher.view', $paymentId) }}">View Voucher</a>
+                    <a class="document-button" href="{{ route($prefix . '.voucher.download', $paymentId) }}">Download PDF</a>
                 </div>
             </div>
 
-            @unless ($paid)
-                <p style="margin-top:10px;font-size:12px;">Verify the generated voucher before uploading payment evidence. If the source documents do not match, leave the payment Pending until resolved.</p>
+            @if (!$paid && $isFinance)
+                <p style="margin-top:10px;font-size:12px;">Review the generated voucher. Bendahari will record payment after reviewing the supporting documents.</p>
                 <details style="margin-top:12px;">
                     <summary style="cursor:pointer;font-weight:600;">Correct Invoice Reference</summary>
-                    <form method="POST" action="{{ route('bendahari.payments.voucher.generate', $paymentId) }}" style="margin-top:10px;">
+                    <form method="POST" action="{{ route('finance.vouchers.voucher.generate', $paymentId) }}" style="margin-top:10px;">
                         @csrf
                         <input type="hidden" name="voucher_revision" value="{{ hash('sha256', $deliveryOrder->voucher_file_path) }}">
                         <label for="correct_invoice"><strong>Correct Invoice Reference No.</strong></label>
@@ -1306,19 +1308,25 @@
                         <button type="submit" class="mark-paid-button">Regenerate Voucher</button>
                     </form>
                 </details>
-            @endunless
+            @endif
         @elseif ($paid)
             <p>This payment was recorded before voucher preparation was introduced. No voucher is available.</p>
-        @else
+        @elseif ($isFinance)
             <p>Review the LO, Delivery Order, supplier invoice and approved payment amount before generating the voucher. Leave payment Pending if the documents do not match.</p>
-            <form method="POST" action="{{ route('bendahari.payments.voucher.generate', $paymentId) }}">
+            <form method="POST" action="{{ route('finance.vouchers.voucher.generate', $paymentId) }}">
                 @csrf
+                @if ($deliveryOrder->voucher_file_path)
+                    <input type="hidden" name="voucher_revision" value="{{ hash('sha256', $deliveryOrder->voucher_file_path) }}">
+                    <p>A previous pending voucher will be replaced with a Finance Officer voucher. Its number is retained.</p>
+                @endif
                 <label for="invoice_reference"><strong>Invoice Reference No.</strong></label>
                 <input id="invoice_reference" name="invoice_reference" value="{{ old('invoice_reference', $voucher['invoice_reference'] ?? '') }}" required maxlength="100" placeholder="As shown on supplier invoice" style="width:100%;box-sizing:border-box;border:1px solid #d9e2eb;border-radius:8px;padding:10px;margin-top:5px;">
                 <button type="submit" class="mark-paid-button">Generate Payment Voucher</button>
             </form>
         @endif
 
+        @endif
+        @if ($isBendahari)
         <h3 style="font-size:14px;margin:20px 0 8px;">2. Payment Evidence</h3>
         @if ($evidence)
             <div class="payment-check" style="display:block;">
@@ -1329,13 +1337,14 @@
         @if (!$paid && $prepared)
             <form method="POST" enctype="multipart/form-data" action="{{ route('bendahari.payments.evidence.upload', $paymentId) }}" style="margin-top:10px;">
                 @csrf
+                <input type="hidden" name="voucher_revision" value="{{ hash('sha256', $deliveryOrder->voucher_file_path) }}">
                 <label for="payment_evidence">{{ $evidence ? 'Replace demonstration evidence' : 'Upload demonstration payment evidence' }}</label>
                 <input id="payment_evidence" type="file" name="payment_evidence" accept="application/pdf,.pdf" required style="width:100%;margin:8px 0;">
                 <div style="font-size:11px;color:#68778a;">PDF only · Maximum 5 MB · Use a demonstration document, not real bank records.</div>
                 <button type="submit" class="mark-paid-button">{{ $evidence ? 'Replace Evidence' : 'Upload Evidence' }}</button>
             </form>
         @elseif (!$evidence)
-            <p style="color:#68778a;">{{ $paid ? 'No demonstration evidence was recorded for this historical payment.' : 'Generate the voucher before uploading payment evidence.' }}</p>
+            <p style="color:#68778a;">{{ $paid ? 'No demonstration evidence was recorded for this historical payment.' : 'A prepared Finance Officer voucher is required before uploading payment evidence.' }}</p>
         @endif
 
         <h3 style="font-size:14px;margin:20px 0 8px;">3. Simulated Payment</h3>
@@ -1355,12 +1364,14 @@
             @if ($prepared && $evidence)
                 <form method="POST" action="{{ route('bendahari.payments.mark-paid', $paymentId) }}" id="markPaidForm">
                     @csrf
+                <input type="hidden" name="voucher_revision" value="{{ hash('sha256', $deliveryOrder->voucher_file_path) }}">
                     <button type="submit" class="mark-paid-button" id="markPaidButton">Confirm Simulated Payment</button>
                 </form>
             @else
                 <button type="button" class="mark-paid-button" disabled style="opacity:.45;cursor:not-allowed;">Confirm Simulated Payment</button>
-                <p style="color:#68778a;font-size:11px;">Generate the voucher and upload evidence to continue.</p>
+                <p style="color:#68778a;font-size:11px;">A Finance Officer voucher and uploaded evidence are required.</p>
             @endif
+        @endif
         @endif
     </div>
 </aside>
