@@ -124,6 +124,17 @@
         font-size: 11px;
         font-weight: 600;
     }
+    /* Persistent feedback for fields rejected before form submission. */
+    #procurementForm .client-invalid {
+        border-color: var(--danger, #dc2626);
+    }
+    #procurementForm .file-input.client-invalid + .file-label {
+        border-color: var(--danger, #dc2626);
+    }
+    #procurementForm .client-field-error {
+        display: block;
+        color: var(--danger, #dc2626);
+    }
     .field-note {
         margin-top: 5px;
         color: var(--muted);
@@ -1060,6 +1071,103 @@ document.addEventListener('DOMContentLoaded', function () {
     const availableBudget = @json((float) $availableBudget);
     const directPurchaseLimit = {{ \App\Services\ProcurementValueClassifier::DIRECT_PURCHASE_LIMIT_CENTS / 100 }};
     const delegatedLimitCents = {{ \App\Services\ProcurementValueClassifier::DELEGATED_LIMIT_CENTS }};
+
+    /*
+    |--------------------------------------------------------------------------
+    | Native field validation feedback (DEF-001)
+    |--------------------------------------------------------------------------
+    | Invalid controls prevent the browser from firing the submit event.
+    | Capture their invalid events and display persistent inline feedback.
+    | Native HTML constraints and Laravel server validation remain active.
+    */
+    const validationFeedback = new WeakMap();
+    let validationFeedbackIndex = 0;
+
+    const requiredMessages = {
+        request_title: 'Please enter the request title.',
+        request_description: 'Please enter the request description.',
+        item_name: 'Please enter the item name.',
+        item_description: 'Please enter the item description.',
+        quantity: 'Please enter the quantity.',
+        unit_price: 'Please enter the unit price.',
+        vendor_id: 'Please select a vendor.',
+        quotation_reference_number: 'Please enter the quotation reference number.',
+        quotation_date: 'Please select the quotation date.',
+        total_amount: 'Please enter the quoted amount.',
+        warranty_period: 'Please enter the warranty period.',
+        delivery_lead_time: 'Please enter the delivery lead time.',
+        payment_terms: 'Please enter the payment terms.',
+        quotation_file: 'Please upload the quotation PDF.'
+    };
+
+    function showFieldValidation(field) {
+        if (!field.willValidate || field.validity.valid) {
+            return;
+        }
+
+        let feedback = validationFeedback.get(field);
+        if (!feedback) {
+            const message = document.createElement('div');
+            message.className = 'field-error client-field-error';
+            message.id = 'procurement-client-error-' + (++validationFeedbackIndex);
+            const anchor = field.closest('.file-upload') || field;
+            anchor.insertAdjacentElement('afterend', message);
+
+            feedback = {
+                message,
+                describedBy: field.getAttribute('aria-describedby'),
+                invalid: field.getAttribute('aria-invalid')
+            };
+            validationFeedback.set(field, feedback);
+
+            field.setAttribute('aria-describedby',
+                [feedback.describedBy, message.id].filter(Boolean).join(' '));
+        }
+
+        // Resolve both top-level and repeatable item/quotation field names.
+        const fieldName = field.name.split('[').pop().replace(/\]$/, '');
+        feedback.message.textContent = field.validity.valueMissing
+            ? (requiredMessages[fieldName] || 'Please complete this required field.')
+            : (field.validationMessage || 'Please enter a valid value.');
+        field.setAttribute('aria-invalid', 'true');
+        field.classList.add('client-invalid');
+    }
+
+    function updateFieldValidation(event) {
+        const field = event.target;
+        const feedback = validationFeedback.get(field);
+        if (!feedback) {
+            return;
+        }
+
+        if (!field.validity.valid) {
+            showFieldValidation(field);
+            return;
+        }
+
+        feedback.message.remove();
+        field.classList.remove('client-invalid');
+        if (feedback.describedBy === null) {
+            field.removeAttribute('aria-describedby');
+        } else {
+            field.setAttribute('aria-describedby', feedback.describedBy);
+        }
+        if (feedback.invalid === null) {
+            field.removeAttribute('aria-invalid');
+        } else {
+            field.setAttribute('aria-invalid', feedback.invalid);
+        }
+        validationFeedback.delete(field);
+    }
+
+    // The invalid event does not bubble; use capture so dynamically added
+    // item and vendor fields receive the same feedback as existing fields.
+    procurementForm.addEventListener('invalid', function (event) {
+        showFieldValidation(event.target);
+    }, true);
+    procurementForm.addEventListener('input', updateFieldValidation);
+    procurementForm.addEventListener('change', updateFieldValidation);
+
 
     let itemIndex = {{ count($oldItems) }};
     let quotationIndex = {{ count($oldQuotations) }};

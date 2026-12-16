@@ -612,7 +612,11 @@
                         <td>
                             <span class="status-badge" style="{{ $statusStyle }}">
                                 <span class="status-dot" style="background:currentColor;"></span>
-                                @if($procurementRequest->request_status === 'Approved_KJ'
+                                @if($procurementRequest->request_status === 'Completed'
+                                    && $procurementRequest->localOrder?->deliveryOrder
+                                    && $procurementRequest->localOrder->deliveryOrder->payment_status !== 'Paid')
+                                    Delivery Confirmed
+                                @elseif($procurementRequest->request_status === 'Approved_KJ'
                                     && \App\Services\ProcurementValueClassifier::category(
                                         $procurementRequest->estimated_amount,
                                         $procurementRequest->approved_amount

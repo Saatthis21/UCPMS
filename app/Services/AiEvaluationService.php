@@ -684,12 +684,17 @@ PROMPT
             $exception->getMessage()
         );
 
+        // Match quota as a separate word or error-code component.
+        // The word 'quotation' must never trigger a quota retry.
+        if (preg_match('/(?<![a-z])quotas?(?![a-z])/', $message) === 1) {
+            return true;
+        }
+
         foreach ([
             '429',
             '503',
             'rate limit',
             'resource_exhausted',
-            'quota',
             'unavailable',
             'overloaded',
             'high demand',

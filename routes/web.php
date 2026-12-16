@@ -591,7 +591,6 @@ Route::middleware(['auth', 'role:bendahari'])
         )->name('mark-paid');
 
         // Payment voucher and simulated payment evidence (Bendahari only)
-        Route::post('/{deliveryOrder}/voucher/generate', [ExecutionController::class, 'generatePaymentVoucher'])->name('voucher.generate');
         Route::get('/{deliveryOrder}/voucher', [ExecutionController::class, 'viewPaymentVoucher'])->name('voucher.view');
         Route::get('/{deliveryOrder}/voucher/download', [ExecutionController::class, 'downloadPaymentVoucher'])->name('voucher.download');
         Route::post('/{deliveryOrder}/evidence', [ExecutionController::class, 'uploadPaymentEvidence'])->name('evidence.upload');
@@ -617,6 +616,35 @@ Route::middleware(['auth', 'role:bendahari'])
 
     });
 
+
+/*
+|--------------------------------------------------------------------------
+| Module 5C — department invoice review and voucher preparation
+|--------------------------------------------------------------------------
+*/
+foreach ([
+    ['kj', 'kj/invoices', 'kj.invoices.'],
+    ['ptj', 'ptj/invoices', 'ptj.invoices.'],
+    ['finance_officer', 'finance-officer/vouchers', 'finance.vouchers.'],
+] as [$role, $uri, $name]) {
+    Route::middleware(['auth', 'role:' . $role])->prefix($uri)->name($name)
+        ->group(function () use ($role) {
+            Route::get('/', [ExecutionController::class, 'invoiceWorkflowQueue'])->name('index');
+            Route::get('/{deliveryOrder}', [ExecutionController::class, 'paymentDetails'])->name('show');
+            Route::get('/{deliveryOrder}/local-order', [ExecutionController::class, 'viewPaymentLocalOrder'])->name('local-order');
+            Route::get('/{deliveryOrder}/delivery-order', [ExecutionController::class, 'viewDeliveryOrderDocument'])->name('delivery-order');
+            Route::get('/{deliveryOrder}/invoice', [ExecutionController::class, 'viewInvoiceDocument'])->name('invoice');
+            if ($role === 'kj') {
+                Route::post('/{deliveryOrder}/decision', [ExecutionController::class, 'decideInvoice'])->name('decision');
+            } elseif ($role === 'ptj') {
+                Route::post('/{deliveryOrder}/resubmit', [ExecutionController::class, 'resubmitInvoice'])->name('resubmit');
+            } else {
+                Route::post('/{deliveryOrder}/voucher/generate', [ExecutionController::class, 'generatePaymentVoucher'])->name('voucher.generate');
+                Route::get('/{deliveryOrder}/voucher', [ExecutionController::class, 'viewPaymentVoucher'])->name('voucher.view');
+                Route::get('/{deliveryOrder}/voucher/download', [ExecutionController::class, 'downloadPaymentVoucher'])->name('voucher.download');
+            }
+        });
+}
 
 /*
 |--------------------------------------------------------------------------
