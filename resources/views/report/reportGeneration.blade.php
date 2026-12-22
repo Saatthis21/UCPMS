@@ -1000,6 +1000,122 @@
         .role-bar-row { grid-template-columns: 110px 1fr 40px; }
         .exception-row { grid-template-columns: 1fr; }
     }
+
+    /* Shared procurement status cards for PTJ, KJ and Bendahari. */
+    .report-result .ptj-status-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+        gap: 9px;
+    }
+    .report-result .ptj-status-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px;
+        background: #fbfcfe;
+    }
+    .report-result .ptj-status-item strong {
+        color: var(--navy);
+        font-size: 18px;
+        font-weight: 850;
+    }
+    .report-result .ptj-status-item .badge {
+        white-space: normal;
+        line-height: 1.35;
+    }
+    .report-result .ptj-refined-table th { font-size: 10px; }
+    .report-result .ptj-refined-table td { font-size: 11px; }
+    .report-result .ptj-refined-table .badge {
+        white-space: normal;
+        line-height: 1.4;
+        margin: 2px 0;
+    }
+    .report-result .ptj-cell-detail {
+        font-size: 10px;
+        color: var(--muted);
+        line-height: 1.45;
+        margin-top: 3px;
+    }
+
+    /* Optional supporting registers remain available without lengthening the
+       main report. Native details/summary also works without JavaScript. */
+    .report-disclosure.report-section { margin-top: 24px; }
+    .report-disclosure {
+        border: 1px solid var(--border, #e5e7eb);
+        border-radius: 11px;
+        background: #fff;
+        scroll-margin-top: 100px;
+    }
+    .report-disclosure > summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 14px 16px;
+        list-style: none;
+        cursor: pointer;
+        border-radius: 10px;
+    }
+    .report-disclosure > summary::-webkit-details-marker { display: none; }
+    .report-disclosure > summary:hover { background: #f7f9fc; }
+    .report-disclosure > summary:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 3px;
+    }
+    .report-disclosure-copy { display: block; min-width: 0; }
+    .report-disclosure-title {
+        display: block;
+        color: var(--navy);
+        font-size: 14px;
+        font-weight: 900;
+    }
+    .report-disclosure-description {
+        display: block;
+        margin-top: 4px;
+        color: var(--muted);
+        font-size: 10.5px;
+        line-height: 1.5;
+    }
+    .report-disclosure-action {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        gap: 8px;
+        color: var(--primary);
+        font-size: 11px;
+        font-weight: 800;
+        white-space: nowrap;
+    }
+    .report-disclosure-action::after {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border-right: 2px solid currentColor;
+        border-bottom: 2px solid currentColor;
+        transform: rotate(45deg);
+        margin-top: -4px;
+    }
+    .report-disclosure[open] > summary .report-disclosure-action::after {
+        transform: rotate(225deg);
+        margin-top: 4px;
+    }
+    .report-disclosure[open] .disclosure-show,
+    .report-disclosure:not([open]) .disclosure-hide { display: none; }
+    .report-disclosure-body {
+        padding: 0 16px 16px;
+    }
+    .report-disclosure[open] > summary { margin-bottom: 4px; }
+    @media (max-width: 600px) {
+        .report-disclosure > summary {
+            align-items: flex-start;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .report-disclosure-body { padding: 0 10px 12px; }
+    }
 </style>
 @endsection
 
@@ -1012,8 +1128,7 @@
     <section class="report-page-heading">
         <h1>Generate Report</h1>
         <p>
-            Generate focused, role-authorised UCPMS reports using current system data.
-            Each role receives only the reporting information needed for its responsibilities.
+            Select report filters and export the results in PDF or Excel.
         </p>
     </section>
 
@@ -1315,6 +1430,7 @@
                     'kj_procurement_page',
                     'kj_approval_page',
                     'bend_financial_page',
+                    'bend_orders_page',
                     'bend_audit_decision_page',
                     'bend_audit_log_page',
                     'admin_users_page',
@@ -1329,8 +1445,10 @@
                 <div class="report-export-copy">
                     <strong>Export Current Filtered Report</strong>
                     <span>
-                        PDF creates a formal printable report. Excel exports all filtered
-                        register records for detailed review.
+                        PDF creates a printable report. Excel exports the filtered register records.
+                        @if (in_array($selectedReportType, ['department_procurement_budget_approval', 'university_procurement_financial', 'procurement_approval_audit'], true))
+                            Collapsing a section does not change the export.
+                        @endif
                     </span>
                 </div>
 
@@ -1380,189 +1498,157 @@
         && $selectedReportType === 'department_procurement_order'
     )
 
-        <section class="report-surface report-result">
+        <section class="report-surface report-result ptj-refined-report">
             <div class="report-heading">
                 <div>
                     <h2>Department Procurement & Order Report</h2>
                     <p>
-                        {{ $ptjDepartment->department_name }} · requests submitted
+                        {{ $ptjDepartment->department_name }} · Requests created
                         {{ \Carbon\Carbon::parse($ptjDateFrom)->format('d M Y') }}–{{ \Carbon\Carbon::parse($ptjDateTo)->format('d M Y') }}
                     </p>
                 </div>
-                <span class="report-live-badge"><span class="report-live-dot"></span>Live UCPMS Data</span>
-            </div>
-
-            <div class="scope-row">
-                <span class="scope-pill"><strong>Scope:</strong> Own PTJ Department</span>
                 <span class="scope-pill"><strong>Status:</strong> {{ $ptjStatus === 'all' ? 'All Statuses' : ($ptjStatusLabels[$ptjStatus] ?? $ptjStatus) }}</span>
-                <span class="scope-pill"><strong>Date Basis:</strong> Request Submission Date</span>
             </div>
 
             <div class="report-section">
-                <div class="report-section-title">
-                    <div>
-                        <div class="report-section-kicker">Department portfolio</div>
-                        <h3>Procurement Snapshot</h3>
-                        <p>Essential procurement position for the selected period.</p>
-                    </div>
-                </div>
-
+                <div class="report-section-title"><div><h3>Procurement Overview</h3></div></div>
                 <div class="headline-grid">
                     <div class="headline-primary">
-                        <div class="headline-label">Final Approved Procurement Value</div>
+                        <div class="headline-label">Final Approved Value</div>
                         <div class="headline-value">RM {{ number_format($ptjFinalApprovedValue, 2) }}</div>
-                        <div class="headline-note">Only requests that have passed final Bendahari approval are counted.</div>
+                        <div class="headline-note">After the applicable procurement approval process.</div>
                     </div>
                     <div class="metric-block">
-                        <div class="metric-label">Procurement Requests</div>
+                        <div class="metric-label">Total Requests</div>
                         <div class="metric-value">{{ number_format($ptjTotalRequests) }}</div>
-                        <div class="metric-note">Requests submitted in the selected reporting period.</div>
                     </div>
                     <div class="metric-block">
                         <div class="metric-label">Requires Amendment</div>
                         <div class="metric-value">{{ number_format($ptjRequestsRequiringAction) }}</div>
-                        <div class="metric-note">Requests currently returned by KJ for correction.</div>
+                        <div class="metric-note">Returned to PTJ staff for correction.</div>
                     </div>
                     <div class="metric-block">
-                        <div class="metric-label">Completed</div>
+                        <div class="metric-label">Procurement Completed</div>
                         <div class="metric-value">{{ number_format($ptjCompletedRequests) }}</div>
-                        <div class="metric-note">Requests currently at Completed workflow status.</div>
+                        <div class="metric-note">Workflow completion; payment is tracked separately.</div>
                     </div>
                 </div>
             </div>
 
-            @php
-                $ptjLifecycleTotal = max(1, array_sum($ptjLifecycle));
-            @endphp
-
             <div class="report-section">
-                <div class="equal-two-column">
-                    <div class="analysis-card">
-                        <h4>Procurement Activity by Submission Month</h4>
-                        <p>Total request volume compared with requests that later reached final Bendahari approval.</p>
-                        @if ($ptjTotalRequests > 0)
-                            <div class="chart-box compact"><canvas id="ptjMonthlyChart"></canvas></div>
-                        @else
-                            <div class="empty-state" style="margin-top:12px;">No procurement activity matches the selected criteria.</div>
+                <div class="report-section-title"><div><h3>Procurement Status</h3></div></div>
+                <div class="ptj-status-grid">
+                    @foreach ([
+                        ['Draft', 'draft', 'badge-neutral'],
+                        ['Under Review', 'under_review', 'badge-info'],
+                        ['Requires Amendment', 'amendment', 'badge-warning'],
+                        ['Rejected', 'rejected', 'badge-danger'],
+                        ['Approved / Execution', 'execution', 'badge-success'],
+                        ['Completed', 'completed', 'badge-success'],
+                        ['Deferred', 'deferred', 'badge-warning'],
+                        ['Other', 'other', 'badge-neutral'],
+                    ] as [$label, $key, $badgeClass])
+                        @if (!in_array($key, ['deferred', 'other'], true) || $ptjLifecycle[$key] > 0)
+                            <div class="ptj-status-item">
+                                <span class="badge {{ $badgeClass }}">{{ $label }}</span>
+                                <strong>{{ number_format($ptjLifecycle[$key]) }}</strong>
+                            </div>
                         @endif
-                    </div>
-
-                    <div class="analysis-card">
-                        <h4>Current Procurement Position</h4>
-                        <p>A compact operational view of the selected request cohort.</p>
-                        <div class="lifecycle-grid" style="grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:12px;">
-                            @foreach ([
-                                ['Under Review', $ptjLifecycle['under_review'], 'blue'],
-                                ['Amendment', $ptjLifecycle['amendment'], 'warning'],
-                                ['Rejected', $ptjLifecycle['rejected'], 'danger'],
-                                ['Approved / Execution', $ptjLifecycle['execution'], 'purple'],
-                                ['Completed', $ptjLifecycle['completed'], 'success'],
-                            ] as [$label, $count, $class])
-                                <div class="lifecycle-card {{ $class }}">
-                                    <div class="lifecycle-name">{{ $label }}</div>
-                                    <div class="lifecycle-count">{{ number_format($count) }}</div>
-                                    <div class="tiny-progress"><span style="width:{{ ($count / $ptjLifecycleTotal) * 100 }}%"></span></div>
-                                </div>
-                            @endforeach
-                        </div>
-                    </div>
+                    @endforeach
                 </div>
             </div>
 
             <div class="report-section">
-                <div class="report-section-title">
-                    <div>
-                        <div class="report-section-kicker">Post-approval execution</div>
-                        <h3>Order & Delivery Position</h3>
-                        <p>Local Orders connected to the same procurement request cohort.</p>
-                    </div>
-                </div>
-
-                <div class="mini-metric-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));">
+                <div class="report-section-title"><div><h3>Order & Payment Overview</h3></div></div>
+                <div class="mini-metric-grid">
                     <div class="mini-metric">
-                        <div class="metric-label">Local Orders</div>
+                        <div class="metric-label">Authorised Local Orders</div>
                         <div class="value">{{ number_format($ptjLocalOrders) }}</div>
-                        <div class="note">Generated Local Orders in this request cohort.</div>
                     </div>
                     <div class="mini-metric">
                         <div class="metric-label">Awaiting Delivery</div>
                         <div class="value">{{ number_format($ptjAwaitingDelivery) }}</div>
-                        <div class="note">No delivery record has been submitted yet.</div>
                     </div>
                     <div class="mini-metric">
-                        <div class="metric-label">Payment Pending / Paid</div>
-                        <div class="value">{{ number_format($ptjPaymentPending) }} / {{ number_format($ptjPaidOrders) }}</div>
-                        <div class="note">Financial position after PTJ delivery confirmation.</div>
+                        <div class="metric-label">Pending Payment</div>
+                        <div class="value">{{ number_format($ptjPaymentPending) }}</div>
+                        <div class="note">Delivered orders not yet marked paid.</div>
+                    </div>
+                    <div class="mini-metric">
+                        <div class="metric-label">Paid Orders</div>
+                        <div class="value">{{ number_format($ptjPaidOrders) }}</div>
+                        <div class="note">Payment recorded in UCPMS.</div>
                     </div>
                 </div>
             </div>
 
             <div class="report-section">
                 <div class="report-section-title">
-                    <div>
-                        <h3>Department Procurement Register</h3>
-                        <p>One focused register linking procurement, selected vendor and later order execution.</p>
-                    </div>
+                    <div><h3>Department Procurement Register</h3></div>
                 </div>
 
                 @if ($ptjReportRecords->isEmpty())
                     <div class="empty-state">No procurement records were found for the selected criteria.</div>
                 @else
                     <div class="report-table-wrap">
-                        <table class="report-table wide">
+                        <table class="report-table wide ptj-refined-table">
                             <thead>
                                 <tr>
-                                    <th>Request</th>
-                                    <th>Submitted</th>
+                                    <th>Request / Created</th>
                                     <th>Title</th>
                                     <th>Estimated</th>
                                     <th>Final Approved</th>
                                     <th>Selected Vendor</th>
-                                    <th>Local Order</th>
-                                    <th>Execution / Payment</th>
+                                    <th>LO / Delivery</th>
+                                    <th>Invoice / IR</th>
+                                    <th>Payment</th>
                                     <th>Workflow Status</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                @foreach ($ptjReportRecords as $record)
-                                    @php
-                                        $isFinal = in_array($record->request_status, $ptjFinalApprovedStatuses, true);
-                                        $lo = $record->localOrder;
-                                        $delivery = $lo?->deliveryOrder;
-
-                                        if (!$lo) {
-                                            $execution = 'Not Yet Ordered';
-                                            $executionClass = 'badge-neutral';
-                                        } elseif (!$delivery) {
-                                            $execution = 'Awaiting Delivery';
-                                            $executionClass = 'badge-warning';
-                                        } elseif ($delivery->payment_status === 'Paid') {
-                                            $execution = 'Paid';
-                                            $executionClass = 'badge-success';
-                                        } else {
-                                            $execution = 'Payment Pending';
-                                            $executionClass = 'badge-info';
-                                        }
-
-                                        $statusClass = match ($record->request_status) {
-                                            'Rejected_KJ', 'Rejected_Bendahari' => 'badge-danger',
-                                            'Pending_KJ', 'Pending_Edit', 'Approved_KJ' => 'badge-warning',
-                                            'Approved_Bendahari', 'LO_Generated', 'Delivery_Received', 'Completed' => 'badge-success',
-                                            default => 'badge-neutral',
-                                        };
-                                    @endphp
+                                @foreach ($ptjReportRecords as $row)
                                     <tr>
-                                        <td class="id-cell">REQ-{{ str_pad($record->procurement_request_id, 4, '0', STR_PAD_LEFT) }}</td>
-                                        <td>{{ $record->created_at->format('d M Y') }}</td>
-                                        <td class="title-cell">{{ $record->request_title }}</td>
-                                        <td class="money-cell">RM {{ number_format((float)$record->estimated_amount, 2) }}</td>
-                                        <td class="money-cell">
-                                            {{ $isFinal && $record->approved_amount !== null ? 'RM '.number_format((float)$record->approved_amount, 2) : '—' }}
+                                        <td>
+                                            <div class="id-cell">{{ $row['request'] }}</div>
+                                            <div class="ptj-cell-detail">{{ $row['created'] ?? '—' }}</div>
                                         </td>
-                                        <td>{{ $record->selectedQuotation?->vendor?->company_name ?? 'Not Selected' }}</td>
-                                        <td>{{ $lo?->lo_number ?? '—' }}</td>
-                                        <td><span class="badge {{ $executionClass }}">{{ $execution }}</span></td>
-                                        <td><span class="badge {{ $statusClass }}">{{ $ptjStatusLabels[$record->request_status] ?? $record->request_status }}</span></td>
+                                        <td class="title-cell">{{ $row['title'] }}</td>
+                                        <td class="money-cell">RM {{ number_format($row['estimated'], 2) }}</td>
+                                        <td class="money-cell">{{ $row['approved'] === null ? '—' : 'RM '.number_format($row['approved'], 2) }}</td>
+                                        <td>{{ $row['vendor'] }}</td>
+                                        <td>
+                                            @if ($row['local_order'])
+                                                <div class="id-cell">{{ $row['local_order'] }}</div>
+                                            @endif
+                                            <div class="ptj-cell-detail">{{ $row['order_status'] }}</div>
+                                            @if ($row['delivery_date'])
+                                                <div class="ptj-cell-detail">Delivered: {{ $row['delivery_date'] }}</div>
+                                            @endif
+                                        </td>
+                                        <td>
+                                            @if ($row['ir_number'])
+                                                <div class="id-cell">{{ $row['ir_number'] }}</div>
+                                            @endif
+                                            @if ($row['invoice_reference'])
+                                                <div class="ptj-cell-detail">Invoice: {{ $row['invoice_reference'] }}</div>
+                                            @endif
+                                            @if ($row['invoice_status'])
+                                                <span class="badge {{ $row['invoice_class'] }}">{{ $row['invoice_status'] }}</span>
+                                            @else
+                                                <span class="muted-text">—</span>
+                                            @endif
+                                        </td>
+                                        <td>
+                                            @if ($row['payment_status'])
+                                                <span class="badge {{ $row['payment_class'] }}">{{ $row['payment_status'] }}</span>
+                                                @if ($row['paid_date'])
+                                                    <div class="ptj-cell-detail">{{ $row['paid_date'] }}</div>
+                                                @endif
+                                            @else
+                                                <span class="muted-text">—</span>
+                                            @endif
+                                        </td>
+                                        <td><span class="badge {{ $row['status_class'] }}">{{ $row['status'] }}</span></td>
                                     </tr>
                                 @endforeach
                             </tbody>
@@ -1591,7 +1677,6 @@
                         {{ \Carbon\Carbon::parse($kjDateFrom)->format('d M Y') }}–{{ \Carbon\Carbon::parse($kjDateTo)->format('d M Y') }}
                     </p>
                 </div>
-                <span class="report-live-badge"><span class="report-live-dot"></span>Live UCPMS Data</span>
             </div>
 
             <div class="scope-row">
@@ -1601,7 +1686,7 @@
                 <span class="scope-pill"><strong>Decisions:</strong> {{ $kjDecision === 'all' ? 'All Decisions' : ($kjDecisionLabels[$kjDecision] ?? $kjDecision) }}</span>
             </div>
             <div class="scope-note">
-                Budget Year applies to the annual budget position. Procurement Status applies to procurement sections and the procurement register, while Approval Decision applies to KJ approval performance and the KJ decision register.
+                Budget Year applies to the annual budget position. Procurement Status applies to requests (creation date). Approval Decision applies only to your decision register and decision summary (decision date).
             </div>
 
             @if (!$kjBudgetRecord)
@@ -1614,7 +1699,6 @@
             <div class="report-section">
                 <div class="report-section-title">
                     <div>
-                        <div class="report-section-kicker">Department financial control</div>
                         <h3>Annual Budget Position</h3>
                         <p>Current annual budget record for the selected financial year.</p>
                     </div>
@@ -1651,12 +1735,12 @@
                         <div class="budget-stat">
                             <small>Procurement Requests</small>
                             <strong>{{ number_format($kjTotalRequests) }}</strong>
-                            <small>Requests submitted within the selected activity period.</small>
+                            <small>Requests created within the selected activity period.</small>
                         </div>
                         <div class="budget-stat">
                             <small>Final Approved Value</small>
                             <strong>RM {{ number_format($kjFinalApprovedValue, 2) }}</strong>
-                            <small>Requests that have passed Bendahari final approval.</small>
+                            <small>After the applicable procurement approval process.</small>
                         </div>
                         <div class="budget-stat wide">
                             <small>Completed Procurements</small>
@@ -1668,63 +1752,35 @@
             </div>
 
             <div class="report-section">
-                <div class="equal-two-column">
-                    <div class="analysis-card">
-                        <h4>Current Procurement Status</h4>
-                        <p>Exact current workflow distribution of procurement requests in the selected period.</p>
-
-                        @php
-                            $kjStatusMax = max(1, (int) collect($kjStatusChartValues)->max());
-                        @endphp
-
-                        @if (empty($kjStatusChartValues))
-                            <div class="empty-state" style="margin-top:12px;">No procurement records match the selected criteria.</div>
-                        @else
-                            <div class="role-bars">
-                                @foreach ($kjStatusChartLabels as $index => $label)
-                                    @php
-                                        $value = (int) ($kjStatusChartValues[$index] ?? 0);
-                                    @endphp
-                                    <div class="role-bar-row">
-                                        <div class="role-bar-label">{{ $label }}</div>
-                                        <div class="role-bar-track"><span style="width:{{ ($value / $kjStatusMax) * 100 }}%"></span></div>
-                                        <div class="role-bar-value">{{ $value }}</div>
-                                    </div>
-                                @endforeach
+                <div class="report-section-title"><div><h3>Procurement Status</h3></div></div>
+                <div class="ptj-status-grid">
+                    @foreach ([
+                        ['Draft', 'draft', 'badge-neutral'],
+                        ['Under Review', 'under_review', 'badge-info'],
+                        ['Requires Amendment', 'amendment', 'badge-warning'],
+                        ['Rejected', 'rejected', 'badge-danger'],
+                        ['Approved / Execution', 'execution', 'badge-success'],
+                        ['Completed', 'completed', 'badge-success'],
+                        ['Deferred', 'deferred', 'badge-warning'],
+                        ['Other', 'other', 'badge-neutral'],
+                    ] as [$label, $key, $badgeClass])
+                        @if (!in_array($key, ['deferred', 'other'], true) || $kjLifecycle[$key] > 0)
+                            <div class="ptj-status-item">
+                                <span class="badge {{ $badgeClass }}">{{ $label }}</span>
+                                <strong>{{ number_format($kjLifecycle[$key]) }}</strong>
                             </div>
                         @endif
-                    </div>
-
-                    <div class="analysis-card">
-                        <h4>KJ Approval Performance</h4>
-                        <p>Decision activity made by the logged-in KJ during the selected period.</p>
-                        <div style="display:flex; align-items:flex-end; justify-content:space-between; gap:14px; margin-top:14px;">
-                            <div>
-                                <div class="metric-label">Approval Rate</div>
-                                <div class="headline-value" style="font-size:30px;">{{ number_format($kjApprovalRate, 2) }}%</div>
-                            </div>
-                            <div class="muted-text" style="font-size:9.5px; text-align:right;">
-                                {{ number_format($kjTotalDecisions) }} total decision(s)
-                            </div>
-                        </div>
-                        <div class="mini-metric-grid" style="grid-template-columns:repeat(3,minmax(0,1fr)); margin-top:14px;">
-                            <div class="mini-metric"><div class="metric-label">Approved</div><div class="value">{{ $kjApprovedDecisions }}</div></div>
-                            <div class="mini-metric"><div class="metric-label">Rejected</div><div class="value">{{ $kjRejectedDecisions }}</div></div>
-                            <div class="mini-metric"><div class="metric-label">Returned</div><div class="value">{{ $kjReturnedDecisions }}</div></div>
-                        </div>
-                    </div>
+                    @endforeach
                 </div>
             </div>
 
             <div class="report-section">
-                <div class="analysis-card">
-                    <h4>Approval Decisions by Month</h4>
-                    <p>Monthly KJ decisions separated into Approved, Rejected and Returned outcomes.</p>
-                    @if (!empty($kjApprovalMonthlyLabels))
-                        <div class="chart-box"><canvas id="kjApprovalMonthlyChart"></canvas></div>
-                    @else
-                        <div class="empty-state" style="margin-top:12px;">No approval decisions match the selected criteria.</div>
-                    @endif
+                <div class="report-section-title"><div><h3>My Procurement Decisions</h3></div></div>
+                <div class="mini-metric-grid">
+                    <div class="mini-metric"><div class="metric-label">Total Decisions</div><div class="value">{{ $kjTotalDecisions }}</div></div>
+                    <div class="mini-metric"><div class="metric-label">Approved</div><div class="value">{{ $kjApprovedDecisions }}</div></div>
+                    <div class="mini-metric"><div class="metric-label">Rejected</div><div class="value">{{ $kjRejectedDecisions }}</div></div>
+                    <div class="mini-metric"><div class="metric-label">Returned</div><div class="value">{{ $kjReturnedDecisions }}</div></div>
                 </div>
             </div>
 
@@ -1740,27 +1796,18 @@
                 @else
                     <div class="report-table-wrap">
                         <table class="report-table wide">
-                            <thead><tr><th>Request</th><th>Submitted</th><th>Title</th><th>Requester</th><th>Estimated</th><th>Final Approved</th><th>Selected Vendor</th><th>Status</th></tr></thead>
+                            <thead><tr><th>Request / Created</th><th>Title / Requester</th><th>Estimated</th><th>Final Approved</th><th>Selected Vendor</th><th>Local Order</th><th>Invoice / IR</th><th>Workflow Status</th></tr></thead>
                             <tbody>
-                                @foreach ($kjProcurementRecords as $record)
-                                    @php
-                                        $isFinal = in_array($record->request_status, $kjFinalApprovedStatuses, true);
-                                        $statusClass = match ($record->request_status) {
-                                            'Rejected_KJ', 'Rejected_Bendahari' => 'badge-danger',
-                                            'Pending_KJ', 'Pending_Edit', 'Approved_KJ' => 'badge-warning',
-                                            'Approved_Bendahari', 'LO_Generated', 'Delivery_Received', 'Completed' => 'badge-success',
-                                            default => 'badge-neutral',
-                                        };
-                                    @endphp
+                                @foreach ($kjProcurementRecords as $row)
                                     <tr>
-                                        <td class="id-cell">REQ-{{ str_pad($record->procurement_request_id,4,'0',STR_PAD_LEFT) }}</td>
-                                        <td>{{ $record->created_at->format('d M Y') }}</td>
-                                        <td class="title-cell">{{ $record->request_title }}</td>
-                                        <td>{{ $record->user?->user_name ?? 'N/A' }}</td>
-                                        <td class="money-cell">RM {{ number_format((float)$record->estimated_amount,2) }}</td>
-                                        <td class="money-cell">{{ $isFinal && $record->approved_amount !== null ? 'RM '.number_format((float)$record->approved_amount,2) : '—' }}</td>
-                                        <td>{{ $record->selectedQuotation?->vendor?->company_name ?? 'Not Selected' }}</td>
-                                        <td><span class="badge {{ $statusClass }}">{{ $kjStatusLabels[$record->request_status] ?? $record->request_status }}</span></td>
+                                        <td><div class="id-cell">{{ $row['request'] }}</div><div class="ptj-cell-detail">{{ $row['created'] ?? '—' }}</div></td>
+                                        <td class="title-cell">{{ $row['title'] }}<div class="ptj-cell-detail">{{ $row['requester'] }}</div></td>
+                                        <td class="money-cell">RM {{ number_format($row['estimated'], 2) }}</td>
+                                        <td class="money-cell">{{ $row['approved'] === null ? '—' : 'RM '.number_format($row['approved'], 2) }}</td>
+                                        <td>{{ $row['vendor'] }}</td>
+                                        <td><div class="id-cell">{{ $row['local_order'] ?? '—' }}</div><div class="ptj-cell-detail">{{ $row['order_status'] }}</div></td>
+                                        <td><div>{{ $row['ir_number'] ?? '—' }}</div>@if ($row['invoice_status'])<span class="badge {{ $row['invoice_class'] }}">{{ $row['invoice_status'] }}</span>@endif</td>
+                                        <td><span class="badge {{ $row['status_class'] }}">{{ $row['status'] }}</span></td>
                                     </tr>
                                 @endforeach
                             </tbody>
@@ -1770,47 +1817,53 @@
                 @endif
             </div>
 
-            <div class="report-section">
-                <div class="report-section-title">
-                    <div>
-                        <h3>KJ Decision Register</h3>
-                        <p>Historical KJ decisions made by the currently logged-in KJ.</p>
-                    </div>
+            <details id="kj-decision-register" class="report-section report-disclosure" @if ($kjDecision !== 'all' || request()->has('kj_approval_page')) open @endif>
+                <summary>
+                    <span class="report-disclosure-copy">
+                        <span class="report-disclosure-title">KJ Decision Register</span>
+                        <span class="report-disclosure-description">Historical KJ decisions made by the currently logged-in KJ.</span>
+                    </span>
+                    <span class="report-disclosure-action">
+                        <span class="disclosure-show">View {{ number_format($kjApprovalRecords->total()) }} records</span>
+                        <span class="disclosure-hide">Hide records</span>
+                    </span>
+                </summary>
+                <div class="report-disclosure-body">
+                    @if ($kjApprovalRecords->isEmpty())
+                        <div class="empty-state">No approval records were found for the selected criteria.</div>
+                    @else
+                        <div class="report-table-wrap">
+                            <table class="report-table">
+                                <thead><tr><th>Request</th><th>Decision Date</th><th>Request Title</th><th>Requester</th><th>Decision</th><th>Remarks</th><th>Current Status</th></tr></thead>
+                                <tbody>
+                                    @foreach ($kjApprovalRecords as $approval)
+                                        @php
+                                            $requestRecord = $approval->procurementRequest;
+                                            $decisionClass = match ($approval->decision) {
+                                                'Approved' => 'badge-success',
+                                                'Rejected' => 'badge-danger',
+                                                'Returned' => 'badge-warning',
+                                                default => 'badge-neutral',
+                                            };
+                                            $currentStatus = $requestRecord?->request_status;
+                                        @endphp
+                                        <tr>
+                                            <td class="id-cell">{{ $requestRecord ? 'REQ-'.str_pad($requestRecord->procurement_request_id,4,'0',STR_PAD_LEFT) : 'N/A' }}</td>
+                                            <td>{{ $approval->created_at->format('d M Y') }}</td>
+                                            <td class="title-cell">{{ $requestRecord?->request_title ?? 'N/A' }}</td>
+                                            <td>{{ $requestRecord?->user?->user_name ?? 'N/A' }}</td>
+                                            <td><span class="badge {{ $decisionClass }}">{{ $kjDecisionLabels[$approval->decision] ?? $approval->decision }}</span></td>
+                                            <td class="remarks-cell">{{ $approval->remarks ?: 'No remarks recorded' }}</td>
+                                            <td><span class="badge badge-neutral">{{ $currentStatus ? ($kjStatusLabels[$currentStatus] ?? $currentStatus) : 'N/A' }}</span></td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="pagination-wrap">{{ $kjApprovalRecords->fragment('kj-decision-register')->links() }}</div>
+                    @endif
                 </div>
-                @if ($kjApprovalRecords->isEmpty())
-                    <div class="empty-state">No approval records were found for the selected criteria.</div>
-                @else
-                    <div class="report-table-wrap">
-                        <table class="report-table">
-                            <thead><tr><th>Request</th><th>Decision Date</th><th>Request Title</th><th>Requester</th><th>Decision</th><th>Remarks</th><th>Current Status</th></tr></thead>
-                            <tbody>
-                                @foreach ($kjApprovalRecords as $approval)
-                                    @php
-                                        $requestRecord = $approval->procurementRequest;
-                                        $decisionClass = match ($approval->decision) {
-                                            'Approved' => 'badge-success',
-                                            'Rejected' => 'badge-danger',
-                                            'Returned' => 'badge-warning',
-                                            default => 'badge-neutral',
-                                        };
-                                        $currentStatus = $requestRecord?->request_status;
-                                    @endphp
-                                    <tr>
-                                        <td class="id-cell">{{ $requestRecord ? 'REQ-'.str_pad($requestRecord->procurement_request_id,4,'0',STR_PAD_LEFT) : 'N/A' }}</td>
-                                        <td>{{ $approval->created_at->format('d M Y') }}</td>
-                                        <td class="title-cell">{{ $requestRecord?->request_title ?? 'N/A' }}</td>
-                                        <td>{{ $requestRecord?->user?->user_name ?? 'N/A' }}</td>
-                                        <td><span class="badge {{ $decisionClass }}">{{ $kjDecisionLabels[$approval->decision] ?? $approval->decision }}</span></td>
-                                        <td class="remarks-cell">{{ $approval->remarks ?: 'No remarks recorded' }}</td>
-                                        <td><span class="badge badge-neutral">{{ $currentStatus ? ($kjStatusLabels[$currentStatus] ?? $currentStatus) : 'N/A' }}</span></td>
-                                    </tr>
-                                @endforeach
-                            </tbody>
-                        </table>
-                    </div>
-                    <div class="pagination-wrap">{{ $kjApprovalRecords->links() }}</div>
-                @endif
-            </div>
+            </details>
         </section>
 
     {{-- =========================================================
@@ -1826,7 +1879,6 @@
             $selectedBendDepartment = $bendPtjId
                 ? $bendDepartments->firstWhere('ptj_id', $bendPtjId)
                 : null;
-            $bendLifecycleTotal = max(1, array_sum($bendLifecycle));
             $bendAwaitingPct = $bendTotalOrders > 0 ? ($bendAwaitingDelivery / $bendTotalOrders) * 100 : 0;
             $bendPendingPct = $bendTotalOrders > 0 ? ($bendPaymentPending / $bendTotalOrders) * 100 : 0;
             $bendPaidPct = $bendTotalOrders > 0 ? ($bendPaidOrders / $bendTotalOrders) * 100 : 0;
@@ -1844,23 +1896,21 @@
                         procurement and Local Order activity {{ \Carbon\Carbon::parse($bendDateFrom)->format('d M Y') }}–{{ \Carbon\Carbon::parse($bendDateTo)->format('d M Y') }} · Budget Year {{ $bendBudgetYear }}
                     </p>
                 </div>
-                <span class="report-live-badge"><span class="report-live-dot"></span>Live UCPMS Data</span>
             </div>
 
             <div class="scope-row">
                 <span class="scope-pill"><strong>Department:</strong> {{ $selectedBendDepartment?->department_name ?? 'All PTJ Departments' }}</span>
                 <span class="scope-pill"><strong>Budget Year:</strong> {{ $bendBudgetYear }}</span>
-                <span class="scope-pill"><strong>Procurement Date:</strong> Request Submission Date</span>
+                <span class="scope-pill"><strong>Procurement Date:</strong> Request Creation Date</span>
                 <span class="scope-pill"><strong>Order Date:</strong> Local Order Date</span>
             </div>
             <div class="scope-note">
-                Budget Year controls the annual PTJ budget figures. Date From and Date To control procurement submissions and Local Order activity for the operational sections.
+                Budget Year controls the annual PTJ budget figures. Date From and Date To apply to request creation and authorised Local Order dates respectively. Payment status and recorded payment date are current UCPMS records (simulated payments).
             </div>
 
             <div class="report-section">
                 <div class="report-section-title">
                     <div>
-                        <div class="report-section-kicker">University executive view</div>
                         <h3>Procurement & Financial Snapshot</h3>
                         <p>Only the most important university-level procurement and financial indicators.</p>
                     </div>
@@ -1870,12 +1920,12 @@
                     <div class="headline-primary">
                         <div class="headline-label">Final Approved Procurement Value</div>
                         <div class="headline-value">RM {{ number_format($bendFinalApprovedValue, 2) }}</div>
-                        <div class="headline-note">{{ number_format($bendFinalApprovedRequests) }} request(s) have passed final Bendahari approval in this procurement cohort.</div>
+                        <div class="headline-note">{{ number_format($bendFinalApprovedRequests) }} request(s) have completed the applicable procurement approval process.</div>
                     </div>
                     <div class="metric-block">
                         <div class="metric-label">Procurement Requests</div>
                         <div class="metric-value">{{ number_format($bendTotalRequests) }}</div>
-                        <div class="metric-note">Requests submitted within the selected procurement period.</div>
+                        <div class="metric-note">Requests created within the selected procurement period.</div>
                     </div>
                     <div class="metric-block">
                         <div class="metric-label">Annual Budget Allocated</div>
@@ -1914,7 +1964,7 @@
 
                     <div class="analysis-card">
                         <h4>Order, Delivery & Payment Position</h4>
-                        <p>Current mutually exclusive position of Local Orders in the selected Local Order date range.</p>
+                        <p>Authorised orders within the selected LO date range; payment is recorded in UCPMS.</p>
 
                         @if ($bendTotalOrders > 0)
                             <div class="position-bar">
@@ -1925,8 +1975,11 @@
                             <div class="position-legend">
                                 <div class="position-item"><div class="label"><span class="dot position-awaiting"></span>Awaiting Delivery</div><div class="number">{{ $bendAwaitingDelivery }}</div><div class="percent">Generated LO with no delivery confirmation.</div></div>
                                 <div class="position-item"><div class="label"><span class="dot position-pending"></span>Payment Pending</div><div class="number">{{ $bendPaymentPending }}</div><div class="percent">RM {{ number_format($bendPaymentPendingValue,2) }}</div></div>
-                                <div class="position-item"><div class="label"><span class="dot position-paid"></span>Paid</div><div class="number">{{ $bendPaidOrders }}</div><div class="percent">RM {{ number_format($bendPaidValue,2) }}</div></div>
+                                <div class="position-item"><div class="label"><span class="dot position-paid"></span>Recorded Paid</div><div class="number">{{ $bendPaidOrders }}</div><div class="percent">RM {{ number_format($bendPaidValue,2) }}</div></div>
                             </div>
+                            @if ($bendOtherOrderStatus > 0)
+                                <p class="muted-text">Other / unrecorded payment status: {{ $bendOtherOrderStatus }}</p>
+                            @endif
                         @else
                             <div class="empty-state" style="margin-top:12px;">No Local Orders match the selected period and PTJ scope.</div>
                         @endif
@@ -1935,64 +1988,37 @@
             </div>
 
             <div class="report-section">
-                <div class="equal-two-column">
-                    <div class="analysis-card">
-                        <h4>University Procurement Lifecycle</h4>
-                        <p>Executive grouping of current request positions in the selected procurement cohort.</p>
-                        <div class="lifecycle-grid" style="grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:12px;">
-                            @foreach ([
-                                ['Under Review', $bendLifecycle['under_review'], 'blue'],
-                                ['Amendment', $bendLifecycle['amendment'], 'warning'],
-                                ['Rejected', $bendLifecycle['rejected'], 'danger'],
-                                ['In Execution', $bendLifecycle['execution'], 'purple'],
-                                ['Completed', $bendLifecycle['completed'], 'success'],
-                            ] as [$label, $count, $class])
-                                <div class="lifecycle-card {{ $class }}">
-                                    <div class="lifecycle-name">{{ $label }}</div>
-                                    <div class="lifecycle-count">{{ number_format($count) }}</div>
-                                    <div class="tiny-progress"><span style="width:{{ ($count / $bendLifecycleTotal) * 100 }}%"></span></div>
-                                </div>
-                            @endforeach
-                        </div>
-                    </div>
-
-                    <div class="analysis-card">
-                        <h4>Procurement Activity by Submission Month</h4>
-                        <p>Total request volume compared with final-approved requests, grouped by original request submission month.</p>
-                        @if ($bendTotalRequests > 0)
-                            <div class="chart-box compact"><canvas id="bendMonthlyChart"></canvas></div>
-                        @else
-                            <div class="empty-state" style="margin-top:12px;">No procurement activity matches the selected period.</div>
+                <div class="report-section-title"><div><h3>Procurement Status</h3></div></div>
+                <div class="ptj-status-grid">
+                    @foreach ([
+                        ['Draft', 'draft', 'badge-neutral'],
+                        ['Under Review', 'under_review', 'badge-info'],
+                        ['Requires Amendment', 'amendment', 'badge-warning'],
+                        ['Rejected', 'rejected', 'badge-danger'],
+                        ['Approved / Execution', 'execution', 'badge-success'],
+                        ['Completed', 'completed', 'badge-success'],
+                        ['Deferred', 'deferred', 'badge-warning'],
+                        ['Other', 'other', 'badge-neutral'],
+                    ] as [$label, $key, $badgeClass])
+                        @if (!in_array($key, ['deferred', 'other'], true) || $bendLifecycle[$key] > 0)
+                            <div class="ptj-status-item">
+                                <span class="badge {{ $badgeClass }}">{{ $label }}</span>
+                                <strong>{{ number_format($bendLifecycle[$key]) }}</strong>
+                            </div>
                         @endif
-                    </div>
+                    @endforeach
                 </div>
             </div>
 
             <div class="report-section">
                 <div class="report-section-title">
                     <div>
-                        <div class="report-section-kicker">Department comparison</div>
                         <h3>PTJ Financial & Operations Portfolio</h3>
                         <p>One consolidated comparison of budget utilization, procurement value and payment exposure.</p>
                     </div>
                 </div>
 
-                @php
-                    $visibleBendPtjPortfolio = $bendPtjPortfolio
-                        ->filter(function ($row) {
-                            return (float) $row->used_amount > 0
-                                || (float) $row->reserved_amount > 0
-                                || (int) $row->request_count > 0
-                                || (float) $row->final_approved_value > 0
-                                || (int) $row->completed_count > 0
-                                || (int) $row->order_count > 0
-                                || (float) $row->pending_payment_value > 0
-                                || (float) $row->paid_value > 0;
-                        })
-                        ->values();
-                @endphp
-
-                @if ($visibleBendPtjPortfolio->isEmpty())
+                @if ($bendPtjPortfolio->isEmpty())
                     <div class="empty-state">No PTJ with a budget allocation, procurement activity or Local Order activity matches the selected scope.</div>
                 @else
                     <div class="report-table-wrap">
@@ -2000,7 +2026,7 @@
                             <thead>
                                 <tr>
                                     <th>PTJ Department</th>
-                                    <th>Budget Utilization</th>
+                                    <th>Allocated</th><th>Used</th><th>Reserved</th><th>Available</th>
                                     <th>Requests</th>
                                     <th>Final Approved Value</th>
                                     <th>Completed</th>
@@ -2010,13 +2036,13 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                @foreach ($visibleBendPtjPortfolio as $row)
+                                @foreach ($bendPtjPortfolio as $row)
                                     <tr>
                                         <td class="title-cell">{{ $row->department_name }}<div class="muted-text">{{ $row->department_code }}</div></td>
-                                        <td class="progress-cell">
-                                            <div class="progress-meta"><span>{{ number_format($row->utilization_percentage,2) }}%</span><span>RM {{ number_format($row->used_amount,0) }}</span></div>
-                                            <div class="progress-track success"><span style="width:{{ min(100,max(0,$row->utilization_percentage)) }}%"></span></div>
-                                        </td>
+                                        <td class="money-cell">RM {{ number_format($row->allocated_amount,2) }}</td>
+                                        <td class="money-cell">RM {{ number_format($row->used_amount,2) }}</td>
+                                        <td class="money-cell">RM {{ number_format($row->reserved_amount,2) }}</td>
+                                        <td class="money-cell">RM {{ number_format($row->available_amount,2) }}</td>
                                         <td>{{ number_format($row->request_count) }}</td>
                                         <td class="money-cell">RM {{ number_format($row->final_approved_value,2) }}</td>
                                         <td>{{ number_format($row->completed_count) }}</td>
@@ -2031,46 +2057,72 @@
                 @endif
             </div>
 
+            <details id="university-procurement-register" class="report-section report-disclosure" @if (request()->has('bend_financial_page')) open @endif>
+                <summary>
+                    <span class="report-disclosure-copy">
+                        <span class="report-disclosure-title">University Procurement Register</span>
+                        <span class="report-disclosure-description">Supporting procurement records for the selected university or PTJ reporting scope.</span>
+                    </span>
+                    <span class="report-disclosure-action">
+                        <span class="disclosure-show">View {{ number_format($bendProcurementRecords->total()) }} records</span>
+                        <span class="disclosure-hide">Hide records</span>
+                    </span>
+                </summary>
+                <div class="report-disclosure-body">
+
+                    @if ($bendProcurementRecords->isEmpty())
+                        <div class="empty-state">No procurement records were found for the selected scope.</div>
+                    @else
+                        <div class="report-table-wrap">
+                            <table class="report-table wide">
+                                <thead><tr><th>Request / Created</th><th>PTJ</th><th>Request Title</th><th>Requester</th><th>Estimated</th><th>Final Approved</th><th>Selected Vendor</th><th>Workflow Status</th></tr></thead>
+                                <tbody>
+                                    @foreach ($bendProcurementRecords as $row)
+                                        <tr>
+                                            <td><div class="id-cell">{{ $row['request'] }}</div><div class="ptj-cell-detail">{{ $row['created'] ?? '—' }}</div></td>
+                                            <td>{{ $row['ptj'] }}</td>
+                                            <td class="title-cell">{{ $row['title'] }}</td>
+                                            <td>{{ $row['requester'] }}</td>
+                                            <td class="money-cell">RM {{ number_format($row['estimated'], 2) }}</td>
+                                            <td class="money-cell">{{ $row['approved'] === null ? '—' : 'RM '.number_format($row['approved'], 2) }}</td>
+                                            <td>{{ $row['vendor'] }}</td>
+                                            <td><span class="badge {{ $row['status_class'] }}">{{ $row['status'] }}</span></td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="pagination-wrap">{{ $bendProcurementRecords->fragment('university-procurement-register')->links() }}</div>
+                    @endif
+                </div>
+            </details>
             <div class="report-section">
                 <div class="report-section-title">
-                    <div>
-                        <h3>University Procurement Register</h3>
-                        <p>Supporting procurement records for the selected university or PTJ reporting scope.</p>
-                    </div>
+                    <div><h3>Authorised LO & Payment Register</h3><p>Orders by LO date, including their current delivery, invoice, voucher and recorded payment status.</p></div>
                 </div>
-
-                @if ($bendProcurementRecords->isEmpty())
-                    <div class="empty-state">No procurement records were found for the selected scope.</div>
+                @if ($bendOrderRecords->isEmpty())
+                    <div class="empty-state">No authorised Local Orders match the selected criteria.</div>
                 @else
                     <div class="report-table-wrap">
-                        <table class="report-table wide">
-                            <thead><tr><th>Request</th><th>Submitted</th><th>PTJ</th><th>Request Title</th><th>Requester</th><th>Estimated</th><th>Final Approved</th><th>Status</th></tr></thead>
+                        <table class="report-table wide ptj-refined-table">
+                            <thead><tr><th>Request / PTJ</th><th>Local Order / Date</th><th>Supplier</th><th>LO Amount</th><th>Delivery Date</th><th>Invoice / IR</th><th>Voucher Status</th><th>Recorded Payment</th></tr></thead>
                             <tbody>
-                                @foreach ($bendProcurementRecords as $record)
-                                    @php
-                                        $isFinal = in_array($record->request_status, $bendFinalApprovedStatuses, true);
-                                        $statusClass = match ($record->request_status) {
-                                            'Rejected_KJ', 'Rejected_Bendahari' => 'badge-danger',
-                                            'Pending_KJ', 'Pending_Edit', 'Approved_KJ' => 'badge-warning',
-                                            'Approved_Bendahari', 'LO_Generated', 'Delivery_Received', 'Completed' => 'badge-success',
-                                            default => 'badge-neutral',
-                                        };
-                                    @endphp
+                                @foreach ($bendOrderRecords as $row)
                                     <tr>
-                                        <td class="id-cell">REQ-{{ str_pad($record->procurement_request_id,4,'0',STR_PAD_LEFT) }}</td>
-                                        <td>{{ $record->created_at->format('d M Y') }}</td>
-                                        <td>{{ $record->ptjDepartment?->department_name ?? 'N/A' }}</td>
-                                        <td class="title-cell">{{ $record->request_title }}</td>
-                                        <td>{{ $record->user?->user_name ?? 'N/A' }}</td>
-                                        <td class="money-cell">RM {{ number_format((float)$record->estimated_amount,2) }}</td>
-                                        <td class="money-cell">{{ $isFinal && $record->approved_amount !== null ? 'RM '.number_format((float)$record->approved_amount,2) : '—' }}</td>
-                                        <td><span class="badge {{ $statusClass }}">{{ $bendStatusLabels[$record->request_status] ?? $record->request_status }}</span></td>
+                                        <td><div class="id-cell">{{ $row['request'] }}</div><div class="ptj-cell-detail">{{ $row['ptj'] }}</div></td>
+                                        <td><div class="id-cell">{{ $row['local_order'] }}</div><div class="ptj-cell-detail">{{ $row['order_date'] ?? '—' }}</div></td>
+                                        <td>{{ $row['vendor'] }}</td>
+                                        <td class="money-cell">RM {{ number_format($row['amount'],2) }}</td>
+                                        <td>{{ $row['delivery_status'] }}<div class="ptj-cell-detail">{{ $row['delivery_date'] }}</div></td>
+                                        <td><div>{{ $row['ir_number'] ?? '—' }}</div><div class="ptj-cell-detail">{{ $row['invoice_reference'] }}</div><div class="ptj-cell-detail">{{ $row['invoice_status'] }}</div></td>
+                                        <td>{{ $row['voucher_status'] ?? '—' }}</td>
+                                        <td><span class="badge {{ $row['payment_status'] === 'Paid' ? 'badge-success' : 'badge-neutral' }}">{{ $row['payment_status'] ?? '—' }}</span><div class="ptj-cell-detail">{{ $row['paid_date'] }}</div></td>
                                     </tr>
                                 @endforeach
                             </tbody>
                         </table>
                     </div>
-                    <div class="pagination-wrap">{{ $bendProcurementRecords->links() }}</div>
+                    <div class="pagination-wrap">{{ $bendOrderRecords->links() }}</div>
                 @endif
             </div>
         </section>
@@ -2095,7 +2147,7 @@
                 <div>
                     <h2>Procurement & Approval Audit Report</h2>
                     <p>
-                        Bendahari decisions {{ \Carbon\Carbon::parse($bendAuditDateFrom)->format('d M Y') }}–{{ \Carbon\Carbon::parse($bendAuditDateTo)->format('d M Y') }} · formal decision, compliance and audit evidence
+                        Procurement events and decisions {{ \Carbon\Carbon::parse($bendAuditDateFrom)->format('d M Y') }}–{{ \Carbon\Carbon::parse($bendAuditDateTo)->format('d M Y') }} · formal decision, compliance and audit evidence
                     </p>
                 </div>
                 <span class="report-live-badge"><span class="report-live-dot"></span>Read-only Audit Evidence</span>
@@ -2103,27 +2155,31 @@
 
             <div class="scope-row">
                 <span class="scope-pill"><strong>Department:</strong> {{ $selectedAuditDepartment?->department_name ?? 'All PTJ Departments' }}</span>
-                <span class="scope-pill"><strong>Decision:</strong> {{ $bendAuditDecision === 'all' ? 'All Decisions' : ($bendAuditDecisionLabels[$bendAuditDecision] ?? $bendAuditDecision) }}</span>
-                <span class="scope-pill"><strong>Approval Scope:</strong> Decisions made by logged-in Bendahari</span>
+                <span class="scope-pill"><strong>Decision register only:</strong> {{ $bendAuditDecision === 'all' ? 'All Decisions' : ($bendAuditDecisionLabels[$bendAuditDecision] ?? $bendAuditDecision) }}</span>
+                <span class="scope-pill"><strong>Scope:</strong> Procurement records across authorised PTJs</span>
                 <span class="scope-pill"><strong>Compliance:</strong> Current-record integrity checks</span>
             </div>
 
             <div class="report-section">
-                <div class="headline-grid three">
+                <div class="headline-grid">
                     <div class="headline-primary">
-                        <div class="headline-label">Compliance Exceptions</div>
-                        <div class="headline-value">{{ number_format($bendAuditExceptionCount) }}</div>
+                        <div class="headline-label">Procurement Audit Events</div>
+                        <div class="headline-value">{{ number_format($bendAuditTotalEvents) }}</div>
+                    </div>
+                    <div class="metric-block">
+                        <div class="headline-label">Record Check Exceptions</div>
+                        <div class="metric-value">{{ number_format($bendAuditExceptionCount) }}</div>
                         <div class="headline-note">Unique procurement requests flagged by the documented/current checks below.</div>
                     </div>
                     <div class="metric-block">
-                        <div class="metric-label">Bendahari Decisions</div>
+                        <div class="metric-label">Recorded Approval Decisions</div>
                         <div class="metric-value">{{ number_format($bendAuditTotalDecisions) }}</div>
                         <div class="metric-note">Decisions recorded in the selected decision period.</div>
                     </div>
                     <div class="metric-block">
                         <div class="metric-label">Requests Checked</div>
                         <div class="metric-value">{{ number_format($bendAuditCheckedRequestCount) }}</div>
-                        <div class="metric-note">Unique requests represented in the selected decision scope.</div>
+                        <div class="metric-note">Current finally-approved requests linked to events or decisions in scope.</div>
                     </div>
                 </div>
             </div>
@@ -2131,27 +2187,26 @@
             <div class="report-section">
                 <div class="report-section-title">
                     <div>
-                        <div class="report-section-kicker">Compliance control</div>
                         <h3>Current-Record Compliance Checks</h3>
-                        <p>Focused checks using requirements already implemented in UCPMS.</p>
+                        <p>Checks of current finally-approved requests linked to the selected period. These are limited system-record checks, not full regulatory compliance.</p>
                     </div>
                 </div>
 
                 <div class="compliance-summary">
                     <div class="compliance-summary-row">
                         <div class="compliance-summary-name">Direct Purchase Limit</div>
-                        <div class="compliance-summary-rule">Estimated or approved value must not exceed the RM50,000 Direct Purchase limit.</div>
-                        <div class="compliance-result"><span class="badge {{ $bendAuditDirectPurchaseExceptions->isEmpty() ? 'badge-success' : 'badge-danger' }}">{{ $bendAuditDirectPurchaseExceptions->count() }} exception(s)</span></div>
+                        <div class="compliance-summary-rule">Positive estimated and approved values must be within the UCPMS direct purchase limit (RM50,000).</div>
+                        <div class="compliance-result"><span class="badge {{ $bendAuditCheckedRequestCount === 0 ? 'badge-neutral' : ($bendAuditDirectPurchaseExceptions->isEmpty() ? 'badge-success' : 'badge-danger') }}">{{ $bendAuditCheckedRequestCount === 0 ? 'Not checked' : $bendAuditDirectPurchaseExceptions->count().' exception(s)' }}</span></div>
                     </div>
                     <div class="compliance-summary-row">
                         <div class="compliance-summary-name">Minimum Quotations</div>
-                        <div class="compliance-summary-rule">Selected procurement requests must retain at least three quotation records.</div>
-                        <div class="compliance-result"><span class="badge {{ $bendAuditQuotationExceptions->isEmpty() ? 'badge-success' : 'badge-danger' }}">{{ $bendAuditQuotationExceptions->count() }} exception(s)</span></div>
+                        <div class="compliance-summary-rule">Finally-approved requests must retain at least three quotation records.</div>
+                        <div class="compliance-result"><span class="badge {{ $bendAuditCheckedRequestCount === 0 ? 'badge-neutral' : ($bendAuditQuotationExceptions->isEmpty() ? 'badge-success' : 'badge-danger') }}">{{ $bendAuditCheckedRequestCount === 0 ? 'Not checked' : $bendAuditQuotationExceptions->count().' exception(s)' }}</span></div>
                     </div>
                     <div class="compliance-summary-row">
                         <div class="compliance-summary-name">Final Approval Integrity</div>
-                        <div class="compliance-summary-rule">Final-approved records must contain a selected quotation and approved amount.</div>
-                        <div class="compliance-result"><span class="badge {{ $bendAuditIntegrityExceptions->isEmpty() ? 'badge-success' : 'badge-danger' }}">{{ $bendAuditIntegrityExceptions->count() }} exception(s)</span></div>
+                        <div class="compliance-summary-rule">Finally-approved records must have a matching quotation and positive approved amount.</div>
+                        <div class="compliance-result"><span class="badge {{ $bendAuditCheckedRequestCount === 0 ? 'badge-neutral' : ($bendAuditIntegrityExceptions->isEmpty() ? 'badge-success' : 'badge-danger') }}">{{ $bendAuditCheckedRequestCount === 0 ? 'Not checked' : $bendAuditIntegrityExceptions->count().' exception(s)' }}</span></div>
                     </div>
                 </div>
             </div>
@@ -2190,61 +2245,69 @@
                         @endforeach
                     </div>
                 </div>
-            @else
+            @elseif ($bendAuditCheckedRequestCount > 0)
                 <div class="report-section">
                     <div class="attention-panel">
                         <div class="attention-icon">✓</div>
                         <div>
-                            <div class="attention-title">No procurement compliance exception detected</div>
-                            <div class="attention-copy">The requests in this selected decision scope passed the three current-record checks implemented in this report.</div>
+                            <div class="attention-title">No exception detected by these checks</div>
+                            <div class="attention-copy">The checked records passed these three current-record checks.</div>
                         </div>
                     </div>
                 </div>
+            @else
+                <div class="empty-state">No finally-approved requests match the scope for these checks.</div>
             @endif
 
-            <div class="report-section">
-                <div class="report-section-title">
-                    <div>
-                        <h3>Bendahari Decision Register</h3>
-                        <p>Formal approval/rejection evidence for the currently logged-in Bendahari officer.</p>
-                    </div>
-                </div>
+            <details id="procurement-decision-register" class="report-section report-disclosure" @if ($bendAuditDecision !== 'all' || request()->has('bend_audit_decision_page')) open @endif>
+                <summary>
+                    <span class="report-disclosure-copy">
+                        <span class="report-disclosure-title">Procurement Decision Register</span>
+                        <span class="report-disclosure-description">Recorded procurement decisions across the selected PTJ scope. Other verification, committee, LO and payment events appear in the audit trail.</span>
+                    </span>
+                    <span class="report-disclosure-action">
+                        <span class="disclosure-show">View {{ number_format($bendAuditDecisionRecords->total()) }} records</span>
+                        <span class="disclosure-hide">Hide records</span>
+                    </span>
+                </summary>
+                <div class="report-disclosure-body">
 
-                @if ($bendAuditDecisionRecords->isEmpty())
-                    <div class="empty-state">No Bendahari decision records were found for the selected criteria.</div>
-                @else
-                    <div class="report-table-wrap">
-                        <table class="report-table wide">
-                            <thead><tr><th>Request</th><th>Decision Date</th><th>PTJ</th><th>Request Title</th><th>Requester</th><th>Decision</th><th>Selected Vendor</th><th>Remarks</th></tr></thead>
-                            <tbody>
-                                @foreach ($bendAuditDecisionRecords as $approval)
-                                    @php
-                                        $req = $approval->procurementRequest;
-                                        $decisionClass = $approval->decision === 'Approved' ? 'badge-success' : 'badge-danger';
-                                    @endphp
-                                    <tr>
-                                        <td class="id-cell">{{ $req ? 'REQ-'.str_pad($req->procurement_request_id,4,'0',STR_PAD_LEFT) : 'N/A' }}</td>
-                                        <td>{{ $approval->created_at->format('d M Y') }}</td>
-                                        <td>{{ $req?->ptjDepartment?->department_name ?? 'N/A' }}</td>
-                                        <td class="title-cell">{{ $req?->request_title ?? 'N/A' }}</td>
-                                        <td>{{ $req?->user?->user_name ?? 'N/A' }}</td>
-                                        <td><span class="badge {{ $decisionClass }}">{{ $bendAuditDecisionLabels[$approval->decision] ?? $approval->decision }}</span></td>
-                                        <td>{{ $req?->selectedQuotation?->vendor?->company_name ?? 'Not Selected' }}</td>
-                                        <td class="remarks-cell">{{ $approval->remarks ?: 'No remarks recorded' }}</td>
-                                    </tr>
-                                @endforeach
-                            </tbody>
-                        </table>
-                    </div>
-                    <div class="pagination-wrap">{{ $bendAuditDecisionRecords->links() }}</div>
-                @endif
-            </div>
+                    @if ($bendAuditDecisionRecords->isEmpty())
+                        <div class="empty-state">No procurement decision records were found for the selected criteria.</div>
+                    @else
+                        <div class="report-table-wrap">
+                            <table class="report-table wide">
+                                <thead><tr><th>Request</th><th>Decision Date</th><th>PTJ</th><th>Request Title</th><th>Decision Officer</th><th>Stage</th><th>Decision</th><th>Remarks</th></tr></thead>
+                                <tbody>
+                                    @foreach ($bendAuditDecisionRecords as $approval)
+                                        @php
+                                            $req = $approval->procurementRequest;
+                                            $decisionClass = match ($approval->decision) { 'Approved' => 'badge-success', 'Rejected' => 'badge-danger', 'Returned' => 'badge-warning', default => 'badge-neutral' };
+                                        @endphp
+                                        <tr>
+                                            <td class="id-cell">{{ $req ? 'REQ-'.str_pad($req->procurement_request_id,4,'0',STR_PAD_LEFT) : 'N/A' }}</td>
+                                            <td>{{ $approval->created_at?->format('d M Y, h:i A') }}</td>
+                                            <td>{{ $req?->ptjDepartment?->department_name ?? 'N/A' }}</td>
+                                            <td class="title-cell">{{ $req?->request_title ?? 'N/A' }}</td>
+                                            <td>{{ $approval->approver_name ?? 'Unknown' }}<div class="muted-text">{{ $approval->approver_staff_id }}</div></td>
+                                            <td>{{ $approval->approval_stage }}</td>
+                                            <td><span class="badge {{ $decisionClass }}">{{ $bendAuditDecisionLabels[$approval->decision] ?? $approval->decision }}</span></td>
+                                            <td class="remarks-cell">{{ $approval->remarks ?: 'No remarks recorded' }}</td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="pagination-wrap">{{ $bendAuditDecisionRecords->fragment('procurement-decision-register')->links() }}</div>
+                    @endif
+                </div>
+            </details>
 
             <div class="report-section">
                 <div class="report-section-title">
                     <div>
                         <h3>Procurement Audit Trail</h3>
-                        <p>Timestamped UCPMS actions linked to the procurement requests represented in the decision scope.</p>
+                        <p>All recorded request-linked events in the selected PTJ and event date range, independent of the decision filter.</p>
                     </div>
                 </div>
 
@@ -2261,7 +2324,7 @@
                                         <td class="id-cell">{{ $log->procurement_request_id ? 'REQ-'.str_pad($log->procurement_request_id,4,'0',STR_PAD_LEFT) : '—' }}</td>
                                         <td>{{ $log->department_name ?? 'N/A' }}</td>
                                         <td>{{ $log->actor_name ?? 'Unknown' }}<div class="muted-text">{{ $log->actor_staff_id ?? '' }}</div></td>
-                                        <td>{{ $log->actor_role ? ucfirst($log->actor_role) : 'N/A' }}</td>
+                                        <td>{{ $log->actor_role ? ($bendAuditRoleLabels[$log->actor_role] ?? ucfirst($log->actor_role)) : 'N/A' }}</td>
                                         <td><span class="badge badge-info">{{ $log->action }}</span></td>
                                         <td class="remarks-cell">{{ $log->description }}</td>
                                     </tr>
@@ -2295,7 +2358,6 @@
                     <h2>User & System Overview Report</h2>
                     <p>Current UCPMS account structure, role assignment and PTJ mapping for System Administrator oversight.</p>
                 </div>
-                <span class="report-live-badge"><span class="report-live-dot"></span>Live UCPMS Data</span>
             </div>
 
             <div class="scope-row">
@@ -2307,8 +2369,8 @@
             <div class="report-section">
                 <div class="headline-grid">
                     <div class="headline-primary">
-                        <div class="headline-label">Active Account Rate</div>
-                        <div class="headline-value">{{ number_format($adminActiveRate,2) }}%</div>
+                        <div class="headline-label">Active Accounts</div>
+                        <div class="headline-value">{{ number_format($adminActiveUsers) }}</div>
                         <div class="headline-note">{{ number_format($adminActiveUsers) }} active of {{ number_format($adminTotalUsers) }} account(s) matching the current filters.</div>
                     </div>
                     <div class="metric-block">
@@ -2351,19 +2413,22 @@
 
                     <div class="analysis-card">
                         <h4>PTJ Account Mapping</h4>
-                        <p>PTJ and KJ account distribution for departments represented by the selected filters.</p>
+                        <p>Department-assigned accounts by role, including inactive accounts unless filtered.</p>
                         @if ($adminDepartmentDistribution->isEmpty())
                             <div class="empty-state" style="margin-top:12px;">No PTJ-mapped accounts match the selected filters.</div>
                         @else
                             <div class="report-table-wrap" style="margin-top:12px;">
                                 <table class="report-table" style="min-width:520px;">
-                                    <thead><tr><th>PTJ Department</th><th>PTJ Staff</th><th>KJ</th><th>Total</th></tr></thead>
+                                    <thead><tr><th>PTJ Department</th><th>PTJ Staff</th><th>KJ</th><th>Verifier</th><th>Finance</th><th>Other</th><th>Total</th></tr></thead>
                                     <tbody>
                                         @foreach ($adminDepartmentDistribution as $row)
                                             <tr>
                                                 <td class="title-cell">{{ $row->department_name }}<div class="muted-text">{{ $row->department_code }}</div></td>
                                                 <td>{{ $row->ptj_users }}</td>
                                                 <td>{{ $row->kj_users }}</td>
+                                                <td>{{ $row->verifier_users }}</td>
+                                                <td>{{ $row->finance_users }}</td>
+                                                <td>{{ $row->other_users }}</td>
                                                 <td><strong>{{ $row->total_users }}</strong></td>
                                             </tr>
                                         @endforeach
@@ -2378,7 +2443,6 @@
             <div class="report-section">
                 <div class="report-section-title">
                     <div>
-                        <div class="report-section-kicker">Account governance</div>
                         <h3>User Account Register</h3>
                         <p>Current account, role and PTJ assignments. This report is read-only.</p>
                     </div>
@@ -2437,64 +2501,17 @@
             </div>
 
             <div class="report-section">
-                <div class="headline-grid five">
-                    <div class="headline-primary">
-                        <div class="headline-label">Audit Events</div>
-                        <div class="headline-value">{{ number_format($adminAuditTotalEvents) }}</div>
-                        <div class="headline-note">Timestamped audit records matching the selected period and category.</div>
+                <div class="mini-metric-grid">
+                    <div class="mini-metric">
+                        <div class="metric-label">Matching Audit Events</div>
+                        <div class="value">{{ number_format($adminAuditTotalEvents) }}</div>
                     </div>
-                    <div class="metric-block">
-                        <div class="metric-label">User Management</div>
-                        <div class="metric-value">{{ number_format($adminAuditUserManagementEvents) }}</div>
-                        <div class="metric-note">Create, assignment and account status changes.</div>
-                    </div>
-                    <div class="metric-block">
-                        <div class="metric-label">Approval Actions</div>
-                        <div class="metric-value">{{ number_format($adminAuditApprovalEvents) }}</div>
-                        <div class="metric-note">KJ and Bendahari approval decisions.</div>
-                    </div>
-                    <div class="metric-block">
-                        <div class="metric-label">Order / Delivery</div>
-                        <div class="metric-value">{{ number_format($adminAuditExecutionEvents) }}</div>
-                        <div class="metric-note">Local Order generation and delivery confirmation.</div>
-                    </div>
-                    <div class="metric-block">
-                        <div class="metric-label">Payment Actions</div>
-                        <div class="metric-value">{{ number_format($adminAuditPaymentEvents) }}</div>
-                        <div class="metric-note">Bendahari payment completion audit events.</div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="report-section">
-                <div class="analysis-card">
-                    <h4>Most Frequent Audit Actions</h4>
-                    <p>Top action types within the currently filtered audit scope.</p>
-                    @if ($adminAuditActionDistribution->isEmpty())
-                        <div class="empty-state" style="margin-top:12px;">No audit actions match the selected criteria.</div>
-                    @else
-                        <div class="role-bars">
-                            @foreach ($adminAuditActionDistribution as $row)
-                                @php
-                                    $barWidth = $adminAuditMaxActionCount > 0
-                                        ? ((int) $row->total / $adminAuditMaxActionCount) * 100
-                                        : 0;
-                                @endphp
-                                <div class="role-bar-row" style="grid-template-columns:minmax(220px,1.4fr) 2fr 55px;">
-                                    <div class="role-bar-label">{{ $row->action }}</div>
-                                    <div class="role-bar-track"><span style="width:{{ $barWidth }}%"></span></div>
-                                    <div class="role-bar-value">{{ $row->total }}</div>
-                                </div>
-                            @endforeach
-                        </div>
-                    @endif
                 </div>
             </div>
 
             <div class="report-section">
                 <div class="report-section-title">
                     <div>
-                        <div class="report-section-kicker">System evidence</div>
                         <h3>System Audit Trail</h3>
                         <p>Chronological read-only evidence of significant UCPMS actions.</p>
                     </div>
@@ -2531,127 +2548,4 @@
 @endsection
 
 @section('page-script')
-
-    @if (($reportGenerated ?? false))
-        <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
-        <script>
-            document.addEventListener('DOMContentLoaded', function () {
-                const textColor = '#60708b';
-                const gridColor = '#edf1f6';
-                const primaryColor = getComputedStyle(document.documentElement)
-                    .getPropertyValue('--primary')
-                    .trim() || '#1769e8';
-
-                /* PTJ monthly procurement activity */
-                const ptjCanvas = document.getElementById('ptjMonthlyChart');
-                if (ptjCanvas) {
-                    new Chart(ptjCanvas, {
-                        data: {
-                            labels: @json($ptjMonthlyLabels ?? []),
-                            datasets: [
-                                {
-                                    type: 'bar',
-                                    label: 'Submitted Requests',
-                                    data: @json($ptjMonthlyRequestValues ?? []),
-                                    backgroundColor: primaryColor,
-                                    borderRadius: 6,
-                                    maxBarThickness: 45
-                                },
-                                {
-                                    type: 'line',
-                                    label: 'Final-Approved Requests',
-                                    data: @json($ptjMonthlyFinalApprovedValues ?? []),
-                                    borderColor: '#10b981',
-                                    backgroundColor: '#10b981',
-                                    borderWidth: 2,
-                                    pointRadius: 3,
-                                    tension: .28
-                                }
-                            ]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: false,
-                            plugins: {
-                                legend: { position: 'bottom', labels: { color: textColor, usePointStyle: true, padding: 14 } }
-                            },
-                            scales: {
-                                x: { grid: { display: false }, ticks: { color: textColor } },
-                                y: { beginAtZero: true, grid: { color: gridColor }, ticks: { color: textColor, precision: 0, stepSize: 1 } }
-                            }
-                        }
-                    });
-                }
-
-                /* KJ monthly approval decisions */
-                const kjCanvas = document.getElementById('kjApprovalMonthlyChart');
-                if (kjCanvas) {
-                    new Chart(kjCanvas, {
-                        type: 'bar',
-                        data: {
-                            labels: @json($kjApprovalMonthlyLabels ?? []),
-                            datasets: [
-                                { label: 'Approved', data: @json($kjApprovalMonthlyApproved ?? []), backgroundColor: '#10b981', borderRadius: 5, maxBarThickness: 38 },
-                                { label: 'Rejected', data: @json($kjApprovalMonthlyRejected ?? []), backgroundColor: '#ef4444', borderRadius: 5, maxBarThickness: 38 },
-                                { label: 'Returned for Edit', data: @json($kjApprovalMonthlyReturned ?? []), backgroundColor: '#f59e0b', borderRadius: 5, maxBarThickness: 38 }
-                            ]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: false,
-                            plugins: {
-                                legend: { position: 'bottom', labels: { color: textColor, usePointStyle: true, padding: 14 } }
-                            },
-                            scales: {
-                                x: { grid: { display: false }, ticks: { color: textColor } },
-                                y: { beginAtZero: true, grid: { color: gridColor }, ticks: { color: textColor, precision: 0, stepSize: 1 } }
-                            }
-                        }
-                    });
-                }
-
-                /* Bendahari monthly university procurement activity */
-                const bendCanvas = document.getElementById('bendMonthlyChart');
-                if (bendCanvas) {
-                    new Chart(bendCanvas, {
-                        data: {
-                            labels: @json($bendMonthlyLabels ?? []),
-                            datasets: [
-                                {
-                                    type: 'bar',
-                                    label: 'Submitted Requests',
-                                    data: @json($bendMonthlyRequestValues ?? []),
-                                    backgroundColor: primaryColor,
-                                    borderRadius: 6,
-                                    maxBarThickness: 42
-                                },
-                                {
-                                    type: 'line',
-                                    label: 'Final-Approved Requests',
-                                    data: @json($bendMonthlyFinalApprovedValues ?? []),
-                                    borderColor: '#10b981',
-                                    backgroundColor: '#10b981',
-                                    borderWidth: 2,
-                                    pointRadius: 3,
-                                    tension: .28
-                                }
-                            ]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: false,
-                            plugins: {
-                                legend: { position: 'bottom', labels: { color: textColor, usePointStyle: true, padding: 14 } }
-                            },
-                            scales: {
-                                x: { grid: { display: false }, ticks: { color: textColor } },
-                                y: { beginAtZero: true, grid: { color: gridColor }, ticks: { color: textColor, precision: 0, stepSize: 1 } }
-                            }
-                        }
-                    });
-                }
-            });
-        </script>
-    @endif
-
 @endsection
