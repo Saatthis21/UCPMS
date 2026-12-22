@@ -1326,6 +1326,14 @@
 
                     {{-- INVOICE PDF --}}
                     <div class="upload-field">
+                        <div class="form-group" style="margin-bottom:12px;">
+                            <label for="invoice_reference">Supplier Invoice Number <span class="required">*</span></label>
+                            <input type="text" class="form-control" id="invoice_reference" name="invoice_reference"
+                                value="{{ old('invoice_reference') }}" maxlength="100" required placeholder="As printed on the supplier invoice">
+                            <div class="field-help">An IR number is generated automatically after successful delivery confirmation.</div>
+                            @error('invoice_reference') <div class="field-error">{{ $message }}</div> @enderror
+                        </div>
+
 
                         <div class="upload-label">
 

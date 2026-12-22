@@ -934,13 +934,20 @@
                                     <span class="badge {{ $roleClass }}">
                                         {{ $roleName }}
                                     </span>
+                                    @if ($directoryUser->role === 'finance_officer')
+                                        <div class="department-text" style="margin-top:4px;">
+                                            Voucher: {{ $directoryUser->finance_permission ? ucfirst($directoryUser->finance_permission) : 'Not assigned' }}
+                                        </div>
+                                    @endif
 
                                 </td>
 
 
                                 <td>
 
-                                    @if (
+                                    @if ($directoryUser->role === 'finance_officer' && $directoryUser->finance_permission === 'approver')
+                                        <span class="department-text">{{ $directoryUser->ptj_id === null ? 'Central (All PTJs)' : 'Requires Admin reassignment' }}</span>
+                                    @elseif (
                                         in_array(
                                             $directoryUser->role,
                                             ['ptj', 'kj', 'verifier', 'finance_officer'],
@@ -1010,6 +1017,7 @@
                                                 data-name="{{ $directoryUser->user_name }}"
                                                 data-role="{{ $directoryUser->role }}"
                                                 data-ptj="{{ $directoryUser->ptj_id }}"
+                                                data-finance-permission="{{ $directoryUser->finance_permission }}"
                                             >
                                                 View / Edit
                                             </button>
@@ -1244,6 +1252,15 @@
                     </div>
 
 
+                    <div class="modal-group" id="editFinancePermissionGroup">
+                        <label for="editFinancePermission">Voucher Permission</label>
+                        <select id="editFinancePermission" name="finance_permission" class="modal-control">
+                            <option value="">Select permission</option>
+                            <option value="preparer">Preparer</option>
+                            <option value="approver">Approver</option>
+                        </select>
+                    </div>
+
                     <div class="modal-group">
 
                         <label for="editPtj">
@@ -1277,7 +1294,7 @@
                             id="departmentNote"
                             class="modal-note"
                         >
-                            PTJ Department is required for PTJ, KJ, Verifier and Finance Officer users.
+                            PTJ Department is required for PTJ, KJ, Verifier and Finance Preparers.
                         </div>
 
                     </div>
@@ -1353,13 +1370,18 @@ document.addEventListener('DOMContentLoaded', function () {
 
     
     function updateDepartmentState() {
+        const permission = document.getElementById('editFinancePermission');
+        const finance = role.value === 'finance_officer';
+        document.getElementById('editFinancePermissionGroup').hidden = !finance;
+        permission.disabled = !finance;
+        permission.required = finance;
+        if (!finance) permission.value = '';
 
         const requiresPtj = [
             'ptj',
             'kj',
-            'verifier',
-            'finance_officer'
-        ].includes(role.value);
+            'verifier'
+        ].includes(role.value) || (finance && permission.value !== 'approver');
 
         if (requiresPtj) {
 
@@ -1367,7 +1389,7 @@ document.addEventListener('DOMContentLoaded', function () {
             ptj.required = true;
 
             departmentNote.textContent =
-                'PTJ Department is required for PTJ, KJ, Verifier and Finance Officer users.';
+                'PTJ Department is required for PTJ, KJ, Verifier and Finance Preparers.';
 
         } else {
 
@@ -1377,7 +1399,7 @@ document.addEventListener('DOMContentLoaded', function () {
             ptj.required = false;
 
             departmentNote.textContent =
-                'PTJ Department is not applicable for Urus Setia or Bendahari users.';
+                finance ? 'Central Finance Approver — All PTJs. No department mapping is required.' : 'PTJ Department is not applicable for Urus Setia or Bendahari users.';
         }
     }
 
@@ -1411,6 +1433,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     selectedRole;
 
 
+                document.getElementById('editFinancePermission').value = this.dataset.financePermission || '';
                 updateDepartmentState();
 
 
@@ -1421,7 +1444,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     ||
                     selectedRole === 'verifier'
                     ||
-                    selectedRole === 'finance_officer'
+                    (selectedRole === 'finance_officer' && document.getElementById('editFinancePermission').value !== 'approver')
                 ) {
 
                     ptj.value =
@@ -1440,6 +1463,7 @@ document.addEventListener('DOMContentLoaded', function () {
         'change',
         updateDepartmentState
     );
+    document.getElementById('editFinancePermission').addEventListener('change', updateDepartmentState);
 
 
     function closeEditModal() {

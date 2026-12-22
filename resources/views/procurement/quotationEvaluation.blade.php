@@ -129,6 +129,8 @@
         background: #fafbfd;
         line-height: 1.65;
         white-space: pre-wrap;
+        text-align: left;
+        text-indent: 0;
     }
 
     .items-wrapper {
@@ -736,9 +738,7 @@
                                 Request Description
                             </div>
 
-                            <div class="information-value information-description">
-                                {{ $procurementRequest->request_description }}
-                            </div>
+                            <div class="information-value information-description">{{ trim($procurementRequest->request_description ?? '') }}</div>
                         </div>
                     </div>
                 </div>

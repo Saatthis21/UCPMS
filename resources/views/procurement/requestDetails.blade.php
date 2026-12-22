@@ -974,8 +974,8 @@
     if ($showInvoiceProgress) {
         $progressPaid = $progressDelivery->payment_status === 'Paid';
         $progressInvoice = $progressDelivery->invoice_verification_status ?? ($progressPaid ? 'Historical' : 'Pending');
-        $progressVoucherReady = $progressInvoice === 'Verified' && !empty($progressDelivery->voucher_details['confirmed_at']) && $progressDelivery->voucher_file_path
-            && ($progressDelivery->voucher_details['generation_mode'] ?? null) === 'finance_direct';
+        $progressVoucherPrepared = $progressDelivery->hasCurrentVoucher();
+        $progressVoucherReady = $progressDelivery->hasApprovedVoucher();
         $progressInvoiceLabel = match ($progressInvoice) {
             'Pending' => 'Pending KJ Verification',
             'Returned' => 'Correction Required',
@@ -993,6 +993,7 @@
             $progressInvoice === 'Returned' => 'Awaiting invoice correction',
             $progressInvoice !== 'Verified' => 'Awaiting invoice verification',
             $progressVoucherReady => 'Awaiting Bendahari payment',
+            $progressVoucherPrepared => 'Awaiting voucher approval',
             default => 'Awaiting voucher preparation',
         };
         if (!$progressPaid) {
@@ -2050,6 +2051,23 @@
                         {{ $deliveryOrder->payment_status === 'Paid' ? 'Paid' : 'Pending' }}
                     </div>
                 </div>
+
+                <div class="detail-field">
+                    <div class="detail-label">Invoice Registration (IR)</div>
+                    <div class="detail-value">{{ $deliveryOrder->ir_number ?? 'Not registered (historical record)' }}</div>
+                </div>
+
+                <div class="detail-field">
+                    <div class="detail-label">Supplier Invoice Number</div>
+                    <div class="detail-value">{{ $deliveryOrder->invoice_reference ?? 'Not recorded' }}</div>
+                </div>
+
+                @if ($deliveryOrder->payment_status === 'Paid')
+                    <div class="detail-field">
+                        <div class="detail-label">Payment Date</div>
+                        <div class="detail-value">{{ $deliveryOrder->paid_at?->format('d M Y, h:i A') ?? 'Not recorded' }}</div>
+                    </div>
+                @endif
 
                 @if ($deliveryOrder->delivery_comments)
                     <div class="detail-field full">

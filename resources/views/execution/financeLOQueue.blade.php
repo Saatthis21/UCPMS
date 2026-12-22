@@ -196,6 +196,43 @@
     color: #11694b;
 }
 
+.lo-pagination .pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.lo-pagination .page-link {
+    display: inline-block;
+    padding: 8px 13px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--primary);
+    font-size: 13px;
+    text-decoration: none;
+}
+
+.lo-pagination .page-item.active .page-link {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+}
+
+.lo-pagination .page-item.disabled .page-link {
+    color: var(--muted);
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+.lo-pagination .page-item:not(.disabled):not(.active) .page-link:hover {
+    background: var(--primary-soft);
+}
+
 @media (max-width: 760px) {
     .page-container > .py-4 > h2 {
         font-size: 24px;
@@ -284,7 +321,9 @@
                     </tbody>
                 </table>
             </div>
-            {{ $preparedOrders->links() }}
+            <div class="lo-pagination">
+                {{ $preparedOrders->withQueryString()->links('pagination::bootstrap-4') }}
+            </div>
         </div>
     </div>
     @else
@@ -385,7 +424,9 @@
                 </table>
             </div>
 
-            {{ $pendingRequests->links() }}
+            <div class="lo-pagination">
+                {{ $pendingRequests->withQueryString()->links('pagination::bootstrap-4') }}
+            </div>
 
         </div>
     </div>

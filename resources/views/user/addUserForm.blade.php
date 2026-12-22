@@ -1576,6 +1576,15 @@
                         </div>
 
 
+                        <div class="form-group" id="financePermissionGroup">
+                            <label class="form-label" for="finance_permission">Voucher Permission</label>
+                            <select class="form-control" id="finance_permission" name="finance_permission">
+                                <option value="">Select permission</option>
+                                <option value="preparer" @selected(old('finance_permission') === 'preparer')>Preparer</option>
+                                <option value="approver" @selected(old('finance_permission') === 'approver')>Approver</option>
+                            </select>
+                            @error('finance_permission') <div class="error-text">{{ $message }}</div> @enderror
+                        </div>
                         <!-- PTJ Department -->
 
                         <div class="form-group">
@@ -1729,9 +1738,7 @@
                                 Role Assignment Rule
                             </strong>
 
-                            PTJ Administrative Staff, PTJ Verifier, Ketua Jabatan and Finance Officer
-                            must be assigned to a valid PTJ Department.
-                            Bendahari and Urus Setia do not require PTJ Department mapping.
+                            PTJ Administrative Staff, PTJ Verifier, Ketua Jabatan and Finance Officer Preparers must be assigned to a valid PTJ Department. Central Finance Approvers serve all PTJs from Jabatan Bendahari and do not require PTJ mapping. Bendahari and Urus Setia also do not require PTJ mapping.
 
                         </div>
 
@@ -2221,6 +2228,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const selectedRole =
             roleSelect.value;
+        const permission = document.getElementById('finance_permission');
+        const finance = selectedRole === 'finance_officer';
+        document.getElementById('financePermissionGroup').hidden = !finance;
+        permission.disabled = !finance;
+        permission.required = finance;
+        if (!finance) permission.value = '';
 
 
         if (
@@ -2230,7 +2243,7 @@ document.addEventListener('DOMContentLoaded', function () {
             ||
             selectedRole === 'verifier'
             ||
-            selectedRole === 'finance_officer'
+            (finance && permission.value !== 'approver')
         ) {
             ptjSelect.disabled =
                 false;
@@ -2245,12 +2258,13 @@ document.addEventListener('DOMContentLoaded', function () {
                 'Select PTJ Department';
 
            ptjNoteText.textContent =
-                 'PTJ Department is required for PTJ, KJ, Verifier and Finance Officer users.';
+                 'PTJ Department is required for PTJ, KJ, Verifier and Finance Preparers.';
 
 
         } else if (
             selectedRole === 'bendahari'
             || selectedRole === 'urus_setia'
+            || (finance && permission.value === 'approver')
         ) {
             ptjSelect.value =
                 '';
@@ -2265,10 +2279,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 'none';
 
             ptjPlaceholder.textContent =
-                'Not Applicable';
+                finance ? 'All PTJs — Central Approval' : 'Not Applicable';
 
             ptjNoteText.textContent =
-                'PTJ Department is not required for Urus Setia or Bendahari.';
+                finance ? 'Central Finance Approvers review submitted vouchers across all PTJs; no PTJ assignment is required.' : 'PTJ Department is not required for Urus Setia or Bendahari.';
 
 
         } else {
@@ -2298,6 +2312,7 @@ document.addEventListener('DOMContentLoaded', function () {
         'change',
         updatePtjField
     );
+    document.getElementById('finance_permission').addEventListener('change', updatePtjField);
 
 
     /*
@@ -2309,7 +2324,7 @@ document.addEventListener('DOMContentLoaded', function () {
     updatePtjField();
 
 
-    @if (in_array(old('role'), ['ptj', 'kj', 'verifier', 'finance_officer'], true))
+    @if (in_array(old('role'), ['ptj', 'kj', 'verifier'], true) || (old('role') === 'finance_officer' && old('finance_permission') !== 'approver'))
 
         ptjSelect.value =
             @json((string) old('ptj_id'));

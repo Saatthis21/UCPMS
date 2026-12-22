@@ -30,7 +30,9 @@ class PaymentVoucherWorkflowTest extends TestCase
         }
         if (!Schema::hasColumn('delivery_orders', 'voucher_details')
             || !Schema::hasTable('local_order_items')
-            || !Schema::hasColumn('delivery_orders', 'invoice_verification_status')) {
+            || !Schema::hasColumn('delivery_orders', 'invoice_verification_status')
+            || !Schema::hasColumn('delivery_orders', 'voucher_approved_at')
+            || !Schema::hasColumn('users', 'finance_permission')) {
             $this->markTestSkipped('Apply the UCPMS migrations to the isolated test database.');
         }
         DB::beginTransaction();
@@ -54,9 +56,13 @@ class PaymentVoucherWorkflowTest extends TestCase
         foreach (['ptj', 'kj', 'finance_officer', 'bendahari'] as $role) {
             $users[$role] = User::create(['staff_id' => $role . $suffix,
                 'user_name' => 'Test ' . $role, 'email' => $role . $suffix . '@example.test',
-                'role' => $role, 'ptj_id' => $role !== 'bendahari' ? $dept->getKey() : null,
+                'role' => $role, 'finance_permission' => $role === 'finance_officer' ? 'preparer' : null, 'ptj_id' => $role !== 'bendahari' ? $dept->getKey() : null,
                 'password' => 'password123', 'is_active' => true]);
         }
+        $users['approver'] = User::create(['staff_id' => 'approver' . $suffix,
+            'user_name' => 'Test Approver', 'email' => 'approver' . $suffix . '@example.test',
+            'role' => 'finance_officer', 'finance_permission' => 'approver', 'ptj_id' => null,
+            'password' => 'password123', 'is_active' => true]);
         $budget = PtjBudget::create(['ptj_id' => $dept->getKey(), 'budget_year' => now()->year,
             'allocated_amount' => 100000, 'used_amount' => $amount, 'reserved_amount' => 0]);
         $vendor = Vendor::create(['company_name' => 'Example ' . $suffix, 'ssm_number' => 'SSM' . $suffix,
@@ -82,6 +88,7 @@ class PaymentVoucherWorkflowTest extends TestCase
             'do_number' => 'DO-' . $suffix, 'do_pdf_path' => ($legacy ? 'test/' : 'private_delivery_orders/do/') . $suffix . '-do.pdf',
             'invoice_pdf_path' => ($legacy ? 'test/' : 'private_delivery_orders/invoices/') . $suffix . '-invoice.pdf', 'payment_status' => 'Pending', 'invoice_verification_status' => 'Pending',
             'delivery_date' => now()->toDateString(), 'vendor_rating' => 4, 'delivery_order_status' => 'Matched']);
+        if (!$legacy) $delivery->update(['invoice_reference' => 'INV-ORIGINAL', 'ir_number' => 'IR-TEST-' . $suffix]);
         Storage::disk('local')->put($lo->lo_file_path, '%PDF-1.4 Test LO');
         Storage::disk($legacy ? 'public' : 'local')->put($delivery->do_pdf_path, '%PDF-1.4 Test DO');
         Storage::disk($legacy ? 'public' : 'local')->put($delivery->invoice_pdf_path, '%PDF-1.4 Test invoice');
@@ -104,8 +111,10 @@ class PaymentVoucherWorkflowTest extends TestCase
         $other = $this->example();
         $this->actingAs($other['users']['kj'])->get($kj('invoice'))->assertForbidden();
         $this->actingAs($other['users']['ptj'])->get($ptj('show'))->assertForbidden();
-        $this->actingAs($users['kj'])->get($kj('show'))->assertOk()->assertSee('Verify Invoice');
+        $this->actingAs($users['kj'])->get($kj('show'))->assertOk()
+            ->assertSee($legacy ? 'Invoice number or IR is missing' : 'Verify Invoice');
         $this->get($kj('invoice'))->assertOk();
+        $originalIr = $delivery->ir_number;
         $revision = hash('sha256', $delivery->invoice_pdf_path);
         $this->from($kj('show'))->post($kj('decision'), ['decision' => 'return', 'invoice_revision' => $revision])
             ->assertSessionHasErrors('reason');
@@ -115,9 +124,14 @@ class PaymentVoucherWorkflowTest extends TestCase
         $this->actingAs($users['ptj'])->get($ptj('show'))->assertOk()->assertSee('Incorrect invoice');
         $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadHTML('<p>Corrected test invoice</p>')->output();
         $this->from($ptj('show'))->post($ptj('resubmit'), ['invoice_pdf' => UploadedFile::fake()->createWithContent('invoice.pdf', $pdf)])
+            ->assertSessionHasErrors('invoice_reference');
+        $this->from($ptj('show'))->post($ptj('resubmit'), ['invoice_reference' => 'INV-CORRECTED', 'invoice_pdf' => UploadedFile::fake()->createWithContent('invoice.pdf', $pdf)])
             ->assertRedirect($ptj('show'));
         $delivery->refresh();
         $this->assertSame('Pending', $delivery->invoice_verification_status);
+        $this->assertSame('INV-CORRECTED', $delivery->invoice_reference);
+        $this->assertNotNull($delivery->ir_number);
+        if ($originalIr) $this->assertSame($originalIr, $delivery->ir_number);
         Storage::disk('local')->assertExists($delivery->invoice_pdf_path);
         $this->actingAs($users['kj'])->from($kj('show'))->post($kj('decision'), ['decision' => 'verify', 'invoice_revision' => $revision])
             ->assertSessionHasErrors('payment');
@@ -126,16 +140,19 @@ class PaymentVoucherWorkflowTest extends TestCase
         $this->assertSame('Verified', $delivery->fresh()->invoice_verification_status);
         $this->actingAs($other['users']['finance_officer'])->get($fo('show'))->assertForbidden();
         $this->post($fo('voucher.generate'), ['invoice_reference' => 'INV-TEST'])->assertForbidden();
-        $this->actingAs($users['finance_officer'])->get($fo('show'))->assertOk()->assertSee('Generate Payment Voucher');
-        // Voucher generation must reject a missing invoice reference.
+        $this->actingAs($users['finance_officer'])->get($fo('show'))->assertOk()->assertSee('Prepare &amp; Submit Voucher', false);
+        // Voucher generation must reject manual replacement of the registered supplier reference.
         $this->from($fo('show'))
-            ->post($fo('voucher.generate'), [])
+            ->post($fo('voucher.generate'), ['invoice_reference' => 'MANUAL'])
             ->assertSessionHasErrors('invoice_reference');
 
         $this->assertNull($delivery->fresh()->voucher_details);
         $this->assertNull($delivery->fresh()->voucher_file_path);
-        $this->from($fo('show'))->post($fo('voucher.generate'), ['invoice_reference' => 'INV-TEST'])->assertRedirect($fo('show'));
+        $this->from($fo('show'))->post($fo('voucher.generate'), [])->assertRedirect($fo('show'));
         $delivery->refresh();
+        $this->assertSame($delivery->ir_number, $delivery->voucher_details['ir_number']);
+        $this->assertSame('INV-CORRECTED', $delivery->voucher_details['invoice_reference']);
+        $this->assertNull($delivery->voucher_approved_at);
         $this->assertSame($amount * 100, $delivery->voucher_details['amount_cents']);
         $this->assertSame($lo->selectedQuotation->vendor->ssm_number, $delivery->voucher_details['vendor_ssm']);
         $this->assertSame('REQ-' . str_pad((string) $request->getKey(), 4, '0', STR_PAD_LEFT),
@@ -161,45 +178,107 @@ class PaymentVoucherWorkflowTest extends TestCase
         $this->assertNotNull($path);
         Storage::disk('local')->assertExists($path);
         $this->assertStringStartsWith('%PDF-', Storage::disk('local')->get($path));
-        $this->get($fo('show'))->assertOk()->assertSee($number)->assertSee('Correct Invoice Reference')
+        $this->get($fo('show'))->assertOk()->assertSee($number)->assertSee('Awaiting voucher approval')
             ->assertDontSee('Confirm Voucher');
         $this->get($fo('voucher.view'))->assertOk();
         $this->assertSame('finance_direct', $delivery->voucher_details['generation_mode']);
-        // Duplicate generation without an explicit current-voucher revision is rejected.
-        $this->post($fo('voucher.generate'), ['invoice_reference' => 'INV-TEST'])->assertSessionHasErrors('payment');
-        $this->actingAs($users['bendahari'])->get(route('bendahari.payments.index'))->assertOk()->assertSee($lo->lo_number);
-        $this->get($url('show'))->assertOk()->assertSee($number)->assertDontSee('Correct Invoice Reference');
-        $this->post($url('mark-paid'))->assertSessionHasErrors('payment');
-        $this->assertSame('Pending', $delivery->fresh()->payment_status);
+        // Neither another preparer nor the original preparer can approve.
+        $rev = hash('sha256', $path);
+        $this->post($fo('voucher.generate'), [])->assertSessionHasErrors('payment');
+        $this->post($fo('voucher.approve'), ['voucher_revision' => $rev])->assertForbidden();
+        $this->actingAs($other['users']['finance_officer'])->post($fo('voucher.approve'), ['voucher_revision' => $rev])->assertForbidden();
+        $this->actingAs($users['bendahari'])->get(route('bendahari.payments.index'))->assertOk()->assertDontSee($lo->lo_number);
+        $this->get($url('show'))->assertForbidden();
+        $this->post($url('mark-paid'), ['voucher_revision' => $rev])->assertSessionHasErrors('payment');
+        $file = UploadedFile::fake()->createWithContent('demonstration-evidence.pdf', $pdf);
+        $this->post($url('evidence.upload'), ['payment_evidence' => $file, 'voucher_revision' => $rev])->assertSessionHasErrors('payment');
+        $users['finance_officer']->update(['finance_permission' => 'approver', 'ptj_id' => null]);
+        $this->actingAs($users['finance_officer']->fresh())->post($fo('voucher.approve'), ['voucher_revision' => $rev])->assertForbidden();
+        $users['finance_officer']->update(['finance_permission' => 'preparer', 'ptj_id' => $request->ptj_id]);
 
-        // The generated PDF itself is merely a valid PDF fixture for upload validation.
-        $file = UploadedFile::fake()->createWithContent('demonstration-evidence.pdf', Storage::disk('local')->get($path));
+        $users['finance_officer']->update(['finance_permission' => null]);
+        $this->actingAs($users['finance_officer']->fresh())->get(route('finance.vouchers.index'))->assertForbidden();
+        $this->get($fo('show'))->assertForbidden();
+        $users['finance_officer']->update(['finance_permission' => 'preparer']);
+        $this->actingAs($users['approver'])->get(route('finance.vouchers.index'))->assertOk()->assertSee($delivery->ir_number);
+        $this->get($fo('show'))->assertOk()->assertSee('Approve Payment Voucher');
+        $this->post($fo('voucher.generate'), [])->assertForbidden();
+        $this->from($fo('show'))->post($fo('voucher.approve'), ['voucher_revision' => $rev])->assertRedirect($fo('show'));
+        $delivery->refresh();
+        $this->assertTrue($delivery->hasApprovedVoucher());
+        $this->assertSame($users['approver']->getKey(), (int) $delivery->voucher_approved_by);
+        $this->assertNotNull($delivery->voucher_approved_at);
+        Storage::disk('local')->assertMissing($path);
+        $path = $delivery->voucher_file_path;
+        $rendered = view('execution.paymentVoucherPdf', ['voucher' => $delivery->voucher_details, 'items' => $items])->render();
+        $this->assertStringContainsString('Approved by:', $rendered);
+        $this->assertStringContainsString($users['approver']->user_name, $rendered);
+        $this->actingAs($users['bendahari'])->get(route('bendahari.payments.index'))->assertOk()->assertSee($lo->lo_number);
+        $this->get($url('show'))->assertOk()->assertSee($number);
+        $this->post($url('mark-paid'), ['voucher_revision' => hash('sha256', $path)])->assertSessionHasErrors('payment');
+
+        $file = UploadedFile::fake()->createWithContent('demonstration-evidence.pdf', $pdf);
         $this->from($url('show'))->post($url('evidence.upload'), ['payment_evidence' => $file, 'voucher_revision' => hash('sha256', $path)])->assertRedirect($url('show'));
         $delivery->refresh();
-        Storage::disk('local')->assertExists($delivery->payment_evidence_path);
-        $this->get($url('evidence.view'))->assertOk();
-        // Correction reuses the number and clears evidence tied to the old PDF.
         $oldEvidence = $delivery->payment_evidence_path;
+        Storage::disk('local')->assertExists($oldEvidence);
+        $this->get($url('evidence.view'))->assertOk();
+
+        // Regeneration invalidates approval and evidence even when references are unchanged.
         $oldPath = $path;
         $revision = hash('sha256', $oldPath);
-        $this->actingAs($users['finance_officer'])->from($fo('show'))->post($fo('voucher.generate'), [
-            'invoice_reference' => 'INV-CORRECTED', 'voucher_revision' => $revision,
+        $this->actingAs($users['finance_officer']->fresh())->from($fo('show'))->post($fo('voucher.generate'), [
+            'voucher_revision' => $revision,
         ])->assertRedirect($fo('show'));
         $delivery->refresh();
         $path = $delivery->voucher_file_path;
         $this->assertNotSame($oldPath, $path);
         $this->assertSame($number, $delivery->voucher_details['number']);
         $this->assertSame('INV-CORRECTED', $delivery->voucher_details['invoice_reference']);
+        $this->assertNull($delivery->voucher_approved_by);
+        $this->assertNull($delivery->voucher_approved_at);
         $this->assertNull($delivery->payment_evidence_path);
         Storage::disk('local')->assertMissing($oldPath);
         Storage::disk('local')->assertMissing($oldEvidence);
-        Storage::disk('local')->assertExists($path);
-        $this->get($fo('show'))->assertOk()->assertSee('INV-CORRECTED');
-        $this->post($fo('voucher.generate'), [
-            'invoice_reference' => 'INV-STALE', 'voucher_revision' => $revision,
-        ])->assertSessionHasErrors('payment');
+        $this->actingAs($users['bendahari'])->get($url('show'))->assertForbidden();
+        $this->post($url('mark-paid'), ['voucher_revision' => hash('sha256', $path)])->assertSessionHasErrors('payment');
+
+        $this->actingAs($users['approver'])->from($fo('show'))->post($fo('voucher.approve'), ['voucher_revision' => $revision])->assertSessionHasErrors('payment');
+        $this->post($fo('voucher.approve'), ['voucher_revision' => hash('sha256', $path)])->assertRedirect($fo('show'));
+        $delivery->refresh();
+        $path = $delivery->voucher_file_path;
+        $this->assertTrue($delivery->hasApprovedVoucher());
+        // Correcting an invoice after approval also invalidates the voucher.
+        $ir = $delivery->ir_number;
+        $this->actingAs($users['kj'])->from($kj('show'))->post($kj('decision'), [
+            'decision' => 'return', 'reason' => 'Supplier invoice number needs correction',
+            'invoice_revision' => hash('sha256', $delivery->invoice_pdf_path),
+        ])->assertRedirect($kj('show'));
+        $delivery->refresh();
+        $this->assertNull($delivery->voucher_approved_at);
+        $this->assertNull($delivery->voucher_file_path);
+        $this->assertSame($ir, $delivery->ir_number);
+        Storage::disk('local')->assertMissing($path);
+        $this->actingAs($users['ptj'])->from($ptj('show'))->post($ptj('resubmit'), [
+            'invoice_reference' => 'INV-FINAL', 'invoice_pdf' => UploadedFile::fake()->createWithContent('invoice.pdf', $pdf),
+        ])->assertRedirect($ptj('show'));
+        $delivery->refresh();
+        $this->assertSame($ir, $delivery->ir_number);
+        $this->actingAs($users['kj'])->from($kj('show'))->post($kj('decision'), [
+            'decision' => 'verify', 'invoice_revision' => hash('sha256', $delivery->invoice_pdf_path),
+        ])->assertRedirect($kj('show'));
+        $this->actingAs($users['finance_officer']->fresh())->from($fo('show'))->post($fo('voucher.generate'), [])
+            ->assertRedirect($fo('show'));
+        $delivery->refresh();
+        $this->assertSame($number, $delivery->voucher_details['number']);
+        $this->assertSame('INV-FINAL', $delivery->voucher_details['invoice_reference']);
+        $this->actingAs($users['approver'])->from($fo('show'))->post($fo('voucher.approve'), [
+            'voucher_revision' => hash('sha256', $delivery->voucher_file_path),
+        ])->assertRedirect($fo('show'));
+        $delivery->refresh();
+        $path = $delivery->voucher_file_path;
+        $this->assertTrue($delivery->hasApprovedVoucher());
         $this->actingAs($users['bendahari'])->get($url('show'))->assertOk();
-        $this->post($url('mark-paid'))->assertSessionHasErrors('payment');
 
         $replacement = UploadedFile::fake()->createWithContent('demonstration-evidence.pdf', Storage::disk('local')->get($path));
         $this->from($url('show'))->post($url('evidence.upload'), ['payment_evidence' => $replacement, 'voucher_revision' => hash('sha256', $path)])->assertRedirect($url('show'));
@@ -218,14 +297,73 @@ class PaymentVoucherWorkflowTest extends TestCase
         $this->get(route('bendahari.payments.history', ['search' => $number]))->assertOk()->assertSee($number);
         $this->get($url('show'))->assertOk()->assertSee('View Payment Evidence')->assertSee('View Voucher')->assertDontSee('Correct Invoice Reference');
         $this->post($url('mark-paid'))->assertSessionHasErrors('payment');
-        $this->actingAs($users['finance_officer'])->post($fo('voucher.generate'), ['invoice_reference' => 'INV-CHANGED', 'voucher_revision' => hash('sha256', $path)])->assertSessionHasErrors('payment');
-        $this->actingAs($users['ptj'])->get($url('voucher.view'))->assertForbidden();
+        $this->actingAs($users['finance_officer'])->post($fo('voucher.generate'), ['voucher_revision' => hash('sha256', $path)])->assertSessionHasErrors('payment');
+        $this->actingAs($users['ptj'])->get($ptj('show'))->assertOk()->assertSee($delivery->paid_at->format('d M Y, h:i A'));
+        $this->get($url('voucher.view'))->assertForbidden();
         $this->get($url('evidence.view'))->assertForbidden();
     }
 
     public function test_lower_value_payment(): void { $this->exercise(5100); }
 
+    public function test_higher_value_payment(): void { $this->exercise(21000); }
+
     public function test_higher_value_historical_lo_payment(): void { $this->exercise(21000, true); }
+
+    public function test_central_approver_can_review_prepared_vouchers_across_ptjs(): void
+    {
+        $first = $this->example();
+        $second = $this->example(21000);
+        $approver = $first['users']['approver'];
+
+        $this->actingAs($approver)->get(route('finance_officer.dashboard'))
+            ->assertOk()->assertSee('All PTJs')->assertSee('Approve Vouchers')
+            ->assertDontSee('Local Order Preparation');
+
+        foreach ([$first, $second] as $example) {
+            $delivery = $example['delivery'];
+            $url = fn ($name) => route('finance.vouchers.' . $name, $delivery);
+            $delivery->update([
+                'invoice_verification_status' => 'Verified',
+                'invoice_verified_by' => $example['users']['kj']->getKey(),
+                'invoice_verified_at' => now(),
+            ]);
+            // Central approval access starts after voucher submission.
+            $this->actingAs($approver)->get($url('show'))->assertForbidden();
+            $this->get($url('invoice'))->assertForbidden();
+            $this->post($url('voucher.generate'), [])->assertForbidden();
+
+            $this->actingAs($example['users']['finance_officer'])
+                ->from($url('show'))
+                ->post($url('voucher.generate'), [])
+                ->assertSessionHasNoErrors()
+                ->assertRedirect($url('show'));
+            $delivery->refresh();
+            $revision = hash('sha256', $delivery->voucher_file_path);
+
+            $this->actingAs($approver)
+                ->get(route('finance.vouchers.index', ['search' => $delivery->ir_number]))
+                ->assertOk()->assertSee($delivery->ir_number)
+                ->assertSee($example['request']->ptjDepartment->department_name);
+            $this->get($url('show'))->assertOk()->assertSee('Approve Payment Voucher')
+                ->assertDontSee('Regenerate &amp; Submit', false);
+            foreach (['invoice', 'local-order', 'delivery-order', 'voucher.view'] as $document) {
+                $this->get($url($document))->assertOk();
+            }
+            $this->post($url('voucher.generate'), [])->assertForbidden();
+            $this->post(route('bendahari.payments.mark-paid', $delivery), [
+                'voucher_revision' => $revision,
+            ])->assertForbidden();
+            $this->from($url('show'))->post($url('voucher.approve'), [
+                'voucher_revision' => $revision,
+            ])->assertRedirect($url('show'));
+            $this->assertEquals($approver->getKey(), $delivery->fresh()->voucher_approved_by);
+            $this->assertTrue($delivery->fresh()->hasApprovedVoucher());
+        }
+
+        // Preparer remains department-scoped even after central approval.
+        $this->actingAs($first['users']['finance_officer'])
+            ->get(route('finance.vouchers.show', $second['delivery']))->assertForbidden();
+    }
 
     public function test_already_paid_legacy_record_is_read_only(): void
     {

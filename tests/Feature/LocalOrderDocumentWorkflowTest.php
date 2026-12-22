@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
-/** MySQL integration tests: isolated database with name ending in _test only. */
+/** MySQL integration tests: isolated ucpms_testing database only. */
 class LocalOrderDocumentWorkflowTest extends TestCase
 {
     private bool $transactionStarted = false;
@@ -28,7 +28,7 @@ class LocalOrderDocumentWorkflowTest extends TestCase
             || config('database.connections.mysql.database') !== 'ucpms_testing') {
             $this->markTestSkipped('Use the isolated ucpms_testing MySQL database.');
         }
-        if (!Schema::hasTable('local_order_items') || !Schema::hasColumn('users', 'signature_path')) {
+        if (!Schema::hasTable('local_order_items') || !Schema::hasColumn('users', 'signature_path') || !Schema::hasColumn('delivery_orders', 'ir_number') || !Schema::hasColumn('users', 'finance_permission')) {
             $this->markTestSkipped('Apply Phase 1 and the electronic-signature migration to the isolated test database first.');
         }
         DB::beginTransaction();
@@ -227,6 +227,24 @@ class LocalOrderDocumentWorkflowTest extends TestCase
         $this->assertSame($finalPdf, Storage::disk('local')->get($lo->lo_file_path));
         $this->actingAs($users['ptj'])->get(route('profile.signature.show'))->assertForbidden();
         $this->actingAs($users['ptj'])->get(route('ptj.orders.local-order', $lo))->assertOk();
+
+        // Real delivery submission on both procurement routes creates a unique IR.
+        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadHTML('<p>Demonstration delivery document</p>')->output();
+        $deliveryPayload = fn () => ['delivery_date' => now()->toDateString(),
+            'do_number' => 'DO-TEST', 'vendor_rating' => 4,
+            'do_pdf' => \Illuminate\Http\UploadedFile::fake()->createWithContent('do.pdf', $pdf),
+            'invoice_pdf' => \Illuminate\Http\UploadedFile::fake()->createWithContent('invoice.pdf', $pdf)];
+        $deliveryRoute = route('ptj.orders.store-delivery', $lo);
+        $this->post($deliveryRoute, $deliveryPayload())->assertSessionHasErrors('invoice_reference');
+        $this->assertDatabaseMissing('delivery_orders', ['local_order_id' => $lo->getKey()]);
+        $this->post($deliveryRoute, $deliveryPayload() + ['invoice_reference' => 'SUPPLIER-INV-TEST'])
+            ->assertRedirect(route('ptj.orders.index'));
+        $delivery = $lo->deliveryOrder()->firstOrFail();
+        $this->assertSame('SUPPLIER-INV-TEST', $delivery->invoice_reference);
+        $this->assertSame('IR-' . now()->year . '-' . str_pad((string) $delivery->getKey(), 6, '0', STR_PAD_LEFT), $delivery->ir_number);
+        $this->assertSame('Pending', $delivery->invoice_verification_status);
+        $this->assertSame('Pending', $delivery->payment_status);
+        Storage::disk('local')->assertExists($delivery->invoice_pdf_path);
     }
 
     public function test_finance_officer_access_is_limited_to_assigned_ptj(): void
@@ -237,6 +255,8 @@ class LocalOrderDocumentWorkflowTest extends TestCase
         $other['request']->update(['request_title' => 'Other PTJ LO ' . $other['request']->getKey()]);
 
         $officer = $own['users']['finance_officer'];
+        $officer->update(['finance_permission' => 'preparer']);
+        $officer->refresh();
         $otherOfficer = $other['users']['finance_officer'];
         $generatePayload = [
             'required_delivery_date' => now()->addDays(10)->toDateString(),
@@ -257,7 +277,23 @@ class LocalOrderDocumentWorkflowTest extends TestCase
             ->assertOk()->assertDontSee($lo->lo_number);
         $this->get(route('finance.lo.pdf', $lo))->assertForbidden();
 
+        // Even a previously mapped approver cannot access LO preparation.
+        $officer->update(['finance_permission' => 'approver']);
+        $this->actingAs($officer->fresh())->get(route('finance.lo.index'))->assertForbidden();
+        $this->get(route('finance.lo.draft', $own['request']))->assertForbidden();
+        $this->post(route('finance.lo.generate', $own['request']), $generatePayload)->assertForbidden();
+        $this->get(route('finance.lo.pdf', $lo))->assertForbidden();
+
         $officer->update(['ptj_id' => null]);
+        $this->actingAs($officer->fresh())->get(route('finance_officer.dashboard'))
+            ->assertOk()->assertSee('Approve Vouchers')->assertDontSee('Local Order Preparation');
+        $this->get(route('finance.lo.index'))->assertForbidden();
+        $this->get(route('finance.lo.draft', $other['request']))->assertForbidden();
+        $this->post(route('finance.lo.generate', $other['request']), [])->assertForbidden();
+        $this->get(route('finance.lo.pdf', $lo))->assertForbidden();
+
+        // An unassigned preparer also has no LO access.
+        $officer->update(['finance_permission' => 'preparer']);
         $this->actingAs($officer->fresh())->get(route('finance.lo.index'))->assertForbidden();
         $this->get(route('finance.lo.draft', $own['request']))->assertForbidden();
         $this->post(route('finance.lo.generate', $own['request']), $generatePayload)->assertForbidden();
