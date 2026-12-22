@@ -29,21 +29,14 @@
 
 
     $historyPageDescription =
-        $isBendahari
-            ? 'Review verified JKSH B decisions, alongside earlier treasury approval records.'
-            : 'Review procurement requests previously approved, rejected or returned by you.';
+    $isBendahari
+        ? 'Review previously verified JKSH B decisions.'
+        : 'Review procurement requests previously approved, rejected or returned by you.';
 
 
-    $historyCardTitle =
-        $isBendahari
-            ? 'Earlier Bendahari RQ Decisions'
-            : 'KJ Decision Records';
+    $historyCardTitle = 'KJ Decision Records';
 
-
-    $historyCardDescription =
-        $isBendahari
-            ? 'Existing legacy Bendahari RQ decisions, kept for audit. JKSH B verifications appear above.'
-            : 'Historical approval actions for your PTJ.';
+    $historyCardDescription = 'Historical approval actions for your PTJ.';
 
 @endphp
 
@@ -611,7 +604,48 @@
         .pagination-wrapper nav button {
             align-items: center;
         }
+        
+        .pagination-wrapper .pagination {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 6px;
+            list-style: none;
+            margin: 0;
+            padding: 0;
+            flex-wrap: wrap;
+        }
 
+        .pagination-wrapper .page-link {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 34px;
+            height: 34px;
+            padding: 6px 12px;
+            border: 1px solid var(--border);
+            border-radius: 7px;
+            background: #ffffff;
+            color: var(--primary);
+            text-decoration: none;
+            font-size: 12px;
+        }
+
+        .pagination-wrapper .page-item.active .page-link {
+            background: var(--primary);
+            border-color: var(--primary);
+            color: #ffffff;
+        }
+
+        .pagination-wrapper .page-item.disabled .page-link {
+            background: #f8fafc;
+            color: #94a3b8;
+            pointer-events: none;
+        }
+
+        .pagination-wrapper nav {
+            justify-content: flex-end;
+        }
 
     /* =========================================================
        RESPONSIVE
@@ -685,7 +719,9 @@
         </div>
 
         <div class="summary-value">
-            {{ $isBendahari && isset($jkshHistory) ? ($approvals->total() + $jkshHistory->total()) : $approvals->total() }}
+            {{ $isBendahari
+            ? (isset($jkshHistory) ? $jkshHistory->total() : 0)
+            : $approvals->total() }}
         </div>
 
     </div>
@@ -855,13 +891,17 @@
             </table>
         </div>
         @if($jkshHistory->hasPages())
-            <div style="padding:16px">{{ $jkshHistory->links() }}</div>
+            <div class="pagination-wrapper">
+                {{ $jkshHistory->withQueryString()->links('pagination::bootstrap-4') }}
+            </div>
         @endif
         @else
             <p style="padding:20px">No verified JKSH B decisions match the filters.</p>
         @endif
     </div>
 @endif
+
+@if (!$isBendahari)
 
 <div class="history-card">
 
@@ -1135,7 +1175,7 @@
 
             <div class="pagination-wrapper">
 
-                {{ $approvals->withQueryString()->links() }}
+                {{ $approvals->withQueryString()->links('pagination::bootstrap-4') }}
 
             </div>
 
@@ -1185,5 +1225,7 @@
     @endif
 
 </div>
+
+@endif
 
 @endsection

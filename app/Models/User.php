@@ -21,6 +21,7 @@ class User extends Authenticatable
         'email',
         'user_phone_number',
         'role',
+        'finance_permission',
         'password',
         'is_active',
     ];
@@ -38,6 +39,24 @@ class User extends Authenticatable
             'password' => 'hashed',
             'is_active' => 'boolean',
         ];
+    }
+
+    public function canPrepareVoucher(): bool
+    {
+        return $this->is_active && $this->role === 'finance_officer'
+            && $this->ptj_id !== null && $this->finance_permission === 'preparer';
+    }
+
+    public function canPrepareLocalOrder(): bool
+    {
+        return $this->is_active && $this->role === 'finance_officer'
+            && $this->ptj_id !== null && $this->finance_permission !== 'approver';
+    }
+
+    public function canApproveVoucher(): bool
+    {
+        return $this->is_active && $this->role === 'finance_officer'
+            && $this->ptj_id === null && $this->finance_permission === 'approver';
     }
 
     public function ptjDepartment(): BelongsTo

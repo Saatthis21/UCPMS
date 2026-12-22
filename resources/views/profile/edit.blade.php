@@ -465,7 +465,7 @@
     };
 
     $departmentName =
-        $user->ptjDepartment?->department_name ?? 'Not Applicable';
+        $user->canApproveVoucher() ? 'Jabatan Bendahari (All PTJs)' : ($user->ptjDepartment?->department_name ?? 'Not Applicable');
 @endphp
 
 

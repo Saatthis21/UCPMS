@@ -209,7 +209,7 @@ public function draftLO(
 
     $user = auth()->user();
 
-    abort_unless($user?->role === 'finance_officer', 403);
+    abort_unless($user?->canPrepareLocalOrder(), 403);
 
     if (
         $user->ptj_id === null
@@ -277,7 +277,7 @@ public function generateLO(
 
     $user = auth()->user();
 
-    abort_unless($user?->role === 'finance_officer', 403);
+    abort_unless($user?->canPrepareLocalOrder(), 403);
 
     if (
         $user->ptj_id === null
@@ -586,7 +586,7 @@ public function showLocalOrder(
         );
     } elseif ($role === 'finance_officer') {
         abort_unless(
-            $user->ptj_id !== null
+            $user->canPrepareLocalOrder()
             && (int) $user->ptj_id === (int) $procurement->ptj_id,
             403
         );
@@ -789,6 +789,8 @@ public function showLocalOrder(
                     'mimes:pdf',
                     'max:5120',
                 ],
+
+                'invoice_reference' => ['required', 'string', 'max:100'],
 
                 'invoice_pdf' => [
                     'required',
@@ -1030,7 +1032,7 @@ public function showLocalOrder(
                     |
                     */
 
-                    DeliveryOrder::create(
+                    $delivery = DeliveryOrder::create(
                         [
                             'local_order_id' =>
                                 $lockedLocalOrder
@@ -1047,6 +1049,7 @@ public function showLocalOrder(
 
                             'invoice_pdf_path' =>
                                 $invoiceFilePath,
+                            'invoice_reference' => trim($validated['invoice_reference']),
 
                             'payment_status' =>
                                 'Pending',
@@ -1074,6 +1077,8 @@ public function showLocalOrder(
                         ]
                     );
 
+
+                    $delivery->update(['ir_number' => $this->newIrNumber($delivery)]);
 
                     /*
                     |--------------------------------------------------------------------------
@@ -1170,6 +1175,7 @@ public function showLocalOrder(
                                 . $lockedLocalOrder->lo_number
                                 . ' using Delivery Order '
                                 . trim($validated['do_number'])
+                                . '. Supplier invoice ' . $delivery->invoice_reference . ' registered as ' . $delivery->ir_number
                                 . '. DO and invoice documents were uploaded, '
                                 . 'vendor rating '
                                 . (int) $validated['vendor_rating']
@@ -1290,7 +1296,8 @@ public function showLocalOrder(
                         'do_number',
                         'like',
                         '%' . $search . '%'
-                    );
+                    )->orWhere('ir_number', 'like', '%' . $search . '%')
+                        ->orWhere('invoice_reference', 'like', '%' . $search . '%');
 
 
                     /*
@@ -1508,7 +1515,8 @@ public function showLocalOrder(
                         'do_number',
                         'like',
                         '%' . $search . '%'
-                    );
+                    )->orWhere('ir_number', 'like', '%' . $search . '%')
+                        ->orWhere('invoice_reference', 'like', '%' . $search . '%');
                     $paymentQuery->orWhere('voucher_details->number', 'like', '%' . $search . '%');
 
 
@@ -1692,37 +1700,57 @@ public function showLocalOrder(
         abort_unless($procurement, 404);
         if ($user->role === 'bendahari') {
             abort_unless($delivery->payment_status === 'Paid' ||
-                ($delivery->invoice_verification_status === 'Verified'
-                    && $delivery->invoice_verified_by && $delivery->invoice_verified_at
-                    && $delivery->voucher_file_path
-                    && ($delivery->voucher_details['generation_mode'] ?? null) === 'finance_direct'), 403);
+                $delivery->hasApprovedVoucher(), 403);
             return;
         }
-        abort_unless(in_array($user->role, ['ptj', 'kj', 'finance_officer'], true)
-            && $user->ptj_id !== null && (int) $user->ptj_id === (int) $procurement->ptj_id, 403);
+        abort_unless(in_array($user->role, ['ptj', 'kj', 'finance_officer'], true), 403);
+        // Central approvers may review prepared vouchers across all PTJs.
+        // Every other reviewer remains limited to their assigned department.
+        if (!$user->canApproveVoucher()) {
+            abort_unless($user->ptj_id !== null
+                && (int) $user->ptj_id === (int) $procurement->ptj_id, 403);
+        }
         if ($user->role === 'finance_officer') {
+            abort_unless($user->canPrepareVoucher() || $user->canApproveVoucher(), 403);
             abort_unless($delivery->invoice_verification_status === 'Verified' &&
                 $delivery->invoice_verified_by && $delivery->invoice_verified_at, 403);
+            if ($user->canApproveVoucher()) {
+                abort_unless($delivery->payment_status === 'Paid' || $delivery->hasCurrentVoucher(), 403);
+            }
         }
     }
 
-    private function authorizeFinanceVoucher(DeliveryOrder $delivery): void
+    private function newIrNumber(DeliveryOrder $delivery): string
     {
-        abort_unless(auth()->user()?->role === 'finance_officer', 403);
+        return 'IR-' . now()->year . '-' . str_pad((string) $delivery->getKey(), 6, '0', STR_PAD_LEFT);
+    }
+
+    private function authorizeFinanceVoucher(DeliveryOrder $delivery, bool $approving = false): void
+    {
+        $user = auth()->user();
+        abort_unless($approving ? $user?->canApproveVoucher() : $user?->canPrepareVoucher(), 403);
         $this->authorizePaymentReview($delivery);
     }
 
     public function invoiceWorkflowQueue(Request $request): View
     {
         $user = auth()->user();
-        abort_unless($user && $user->is_active && $user->ptj_id !== null
+        abort_unless($user && $user->is_active
             && in_array($user->role, ['ptj', 'kj', 'finance_officer'], true), 403);
+        $centralApprover = $user->canApproveVoucher();
+        abort_unless($centralApprover || $user->ptj_id !== null, 403);
         $query = DeliveryOrder::query()
-            ->whereHas('localOrder.procurementRequest', fn ($q) => $q->where('ptj_id', $user->ptj_id))
             ->with(['localOrder.procurementRequest.ptjDepartment', 'localOrder.selectedQuotation.vendor']);
+        if (!$centralApprover) {
+            $query->whereHas('localOrder.procurementRequest', fn ($q) => $q->where('ptj_id', $user->ptj_id));
+        }
         if ($user->role === 'finance_officer') {
+            abort_unless($user->canPrepareVoucher() || $user->canApproveVoucher(), 403);
             $query->where('invoice_verification_status', 'Verified')
                 ->whereNotNull('invoice_verified_by')->whereNotNull('invoice_verified_at');
+            if ($user->canApproveVoucher()) {
+                $query->where(fn ($q) => $q->where('payment_status', 'Paid')->orWhere(fn ($q) => $q->preparedVoucher()));
+            }
         } elseif ($user->role === 'kj') {
             $query->where('payment_status', 'Pending');
         }
@@ -1730,6 +1758,8 @@ public function showLocalOrder(
         if ($search !== '') {
             $query->where(function ($q) use ($search) {
                 $q->where('do_number', 'like', "%{$search}%")
+                    ->orWhere('ir_number', 'like', "%{$search}%")
+                    ->orWhere('invoice_reference', 'like', "%{$search}%")
                     ->orWhereHas('localOrder', fn ($lo) => $lo->where('lo_number', 'like', "%{$search}%"))
                     ->orWhereHas('localOrder.procurementRequest', fn ($r) => $r->where('request_title', 'like', "%{$search}%"));
             });
@@ -1748,11 +1778,13 @@ public function showLocalOrder(
             'reason' => ['required_if:decision,return', 'nullable', 'string', 'max:1000'],
             'invoice_revision' => ['required', 'string', 'size:64'],
         ]);
-        DB::transaction(function () use ($deliveryOrder, $data) {
+        $oldVoucher = null; $oldEvidence = null;
+        DB::transaction(function () use ($deliveryOrder, $data, &$oldVoucher, &$oldEvidence) {
             $delivery = $this->lockPaymentRecord($deliveryOrder);
             $this->authorizePaymentReview($delivery);
             $this->requirePaymentCondition($delivery->payment_status === 'Pending'
-                && in_array($delivery->invoice_verification_status, [null, 'Pending'], true),
+                && (in_array($delivery->invoice_verification_status, [null, 'Pending'], true)
+                    || ($data['decision'] === 'return' && $delivery->invoice_verification_status === 'Verified')),
                 'This invoice is no longer awaiting verification.');
             $this->requirePaymentCondition(hash_equals(hash('sha256', (string) $delivery->invoice_pdf_path), $data['invoice_revision']),
                 'The invoice has changed. Refresh and review the current document.');
@@ -1762,14 +1794,25 @@ public function showLocalOrder(
                 $delivery->update(['invoice_verification_status' => 'Verified',
                     'invoice_verified_by' => auth()->id(), 'invoice_verified_at' => now(),
                     'invoice_return_reason' => null]);
-                $this->logPaymentActivity($delivery, 'KJ Verified Invoice', 'Invoice verified for ' . $delivery->do_number . '.');
+                $this->logPaymentActivity($delivery, 'KJ Verified Invoice', 'Invoice verified for ' . $delivery->ir_number . ' (' . $delivery->invoice_reference . ').');
             } else {
+                $oldVoucher = $delivery->voucher_file_path;
+                $oldEvidence = $delivery->payment_evidence_path;
+                // Keep the existing voucher number, but discard the superseded approval and PDF.
+                $voucher = $delivery->voucher_details ?? [];
+                unset($voucher['approved_by'], $voucher['approved_by_user_id'], $voucher['approved_at']);
                 $delivery->update(['invoice_verification_status' => 'Returned',
+                    'voucher_approved_by' => null, 'voucher_approved_at' => null,
+                    'voucher_details' => $delivery->voucher_details === null ? null : $voucher,
+                    'voucher_file_path' => null, 'payment_evidence_path' => null,
                     'invoice_verified_by' => null, 'invoice_verified_at' => null,
                     'invoice_return_reason' => $data['reason']]);
-                $this->logPaymentActivity($delivery, 'KJ Returned Invoice', $data['reason']);
+                $this->logPaymentActivity($delivery, 'KJ Returned Invoice', ($delivery->ir_number ?? $delivery->do_number)
+                    . ': ' . $data['reason'] . '. Any prior voucher approval and evidence invalidated.');
             }
         });
+        if ($oldVoucher) Storage::disk('local')->delete($oldVoucher);
+        if ($oldEvidence) Storage::disk('local')->delete($oldEvidence);
         return back()->with('success', $data['decision'] === 'verify'
             ? 'Invoice verified. Finance Officer can now prepare the payment voucher.'
             : 'Invoice returned to PTJ for correction.');
@@ -1779,7 +1822,7 @@ public function showLocalOrder(
     {
         abort_unless(auth()->user()?->role === 'ptj', 403);
         $this->authorizePaymentReview($deliveryOrder);
-        $request->validate(['invoice_pdf' => ['required', 'file', 'mimes:pdf', 'max:5120']]);
+        $request->validate(['invoice_reference' => ['required', 'string', 'max:100'], 'invoice_pdf' => ['required', 'file', 'mimes:pdf', 'max:5120']]);
         $newPath = null; $oldPath = null;
         try {
             DB::transaction(function () use ($request, $deliveryOrder, &$newPath, &$oldPath) {
@@ -1793,10 +1836,13 @@ public function showLocalOrder(
                     throw new \RuntimeException('Could not save the corrected invoice.');
                 }
                 $delivery->update(['invoice_pdf_path' => $newPath,
+                    'invoice_reference' => trim($request->input('invoice_reference')),
+                    'ir_number' => $delivery->ir_number ?? $this->newIrNumber($delivery),
                     'invoice_verification_status' => 'Pending',
                     'invoice_verified_by' => null, 'invoice_verified_at' => null,
                     'invoice_return_reason' => null]);
-                $this->logPaymentActivity($delivery, 'PTJ Resubmitted Invoice', 'Corrected invoice sent to KJ for verification.');
+                $this->logPaymentActivity($delivery, 'PTJ Resubmitted Invoice', 'Corrected supplier invoice ' . $delivery->invoice_reference
+                    . ' registered under ' . $delivery->ir_number . ' and sent to KJ for verification.');
             });
         } catch (\Throwable $exception) {
             if ($newPath) Storage::disk('local')->delete($newPath);
@@ -1936,6 +1982,8 @@ public function showLocalOrder(
     private function paymentVoucherContext(DeliveryOrder $delivery): array
     {
         $this->requirePaymentCondition($delivery->payment_status === 'Pending', 'This payment is no longer pending.');
+        $this->requirePaymentCondition(filled($delivery->invoice_reference) && filled($delivery->ir_number),
+            'Supplier invoice number and IR are required. Return the invoice to PTJ for correction.');
         $delivery->load(['localOrder.procurementRequest.ptjDepartment', 'localOrder.selectedQuotation.vendor', 'localOrder.items']);
         $lo = $delivery->localOrder;
         $request = $lo?->procurementRequest;
@@ -1977,6 +2025,8 @@ public function showLocalOrder(
         $metadata = [
             'lo_number' => $lo->lo_number,
             'do_number' => $delivery->do_number,
+            'invoice_reference' => $delivery->invoice_reference,
+            'ir_number' => $delivery->ir_number,
             'payee' => $lo->document_details['vendor_name'] ?? $vendor->company_name,
             'department' => $lo->document_details['department_name'] ?? $request->ptjDepartment->department_name,
             'amount_cents' => $amount,
@@ -2007,7 +2057,7 @@ public function showLocalOrder(
     {
         $this->authorizeFinanceVoucher($deliveryOrder);
         $data = $request->validate([
-            'invoice_reference' => ['required', 'string', 'max:100'],
+            'invoice_reference' => ['prohibited'],
             'voucher_revision' => ['nullable', 'string', 'size:64'],
         ]);
 
@@ -2029,11 +2079,6 @@ public function showLocalOrder(
                         && hash_equals(hash('sha256', $oldPath), $data['voucher_revision']),
                         'A voucher already exists or has changed. Open the current record to correct it.'
                     );
-                    $this->requirePaymentCondition(
-                        ($existing['generation_mode'] ?? null) !== 'finance_direct'
-                        || $data['invoice_reference'] !== ($existing['invoice_reference'] ?? null),
-                        'Enter the corrected invoice reference before regenerating the voucher.'
-                    );
                 } else {
                     $this->requirePaymentCondition(empty($data['voucher_revision']),
                         'The voucher record changed. Refresh the page and try again.');
@@ -2042,7 +2087,6 @@ public function showLocalOrder(
                 // Reuse the existing number, including unfinished drafts from the previous workflow.
                 $voucher['number'] = $existing['number'] ?? ('PV-' . now()->year . '-'
                     . str_pad((string) $delivery->getKey(), 6, '0', STR_PAD_LEFT));
-                $voucher['invoice_reference'] = $data['invoice_reference'];
                 $voucher['drafted_at'] = now()->toDateTimeString();
                 $voucher['drafted_by'] = auth()->user()->user_name;
                 // Existing metadata keys retained for historical record compatibility.
@@ -2054,8 +2098,7 @@ public function showLocalOrder(
                 $voucher['prepared_by_user_id'] = auth()->id();
 
                 // Additional PDF display information; prefer the original LO snapshot.
-                // Keep the payment-context keys and item hashes unchanged so previously
-                // prepared vouchers remain valid for payment.
+                // Preserve the LO snapshot; this submission requires a new approval.
                 $lo = $delivery->localOrder;
                 $voucher['vendor_ssm'] = $lo->document_details['vendor_ssm']
                     ?? $lo->selectedQuotation->vendor->ssm_number;
@@ -2072,17 +2115,13 @@ public function showLocalOrder(
                 $delivery->update([
                     'voucher_details' => $voucher,
                     'voucher_file_path' => $newPath,
+                    'voucher_approved_by' => null,
+                    'voucher_approved_at' => null,
                     'payment_evidence_path' => null,
                 ]);
-                $this->logPaymentActivity($delivery,
-                    $oldPath ? 'Payment Voucher Regenerated' : 'Payment Voucher Generated',
-                    $oldPath
-                        ? $voucher['number'] . ' regenerated. Invoice reference corrected from '
-                            . ($existing['invoice_reference'] ?? 'not recorded') . ' to ' . $voucher['invoice_reference']
-                            . ($oldEvidence ? '. Previous payment evidence invalidated; upload new evidence.' : '.')
-                        : $voucher['number'] . ' generated for ' . $voucher['lo_number']
-                            . '. Invoice reference: ' . $voucher['invoice_reference'] . '.'
-                );
+                $this->logPaymentActivity($delivery, $oldPath ? 'Payment Voucher Regenerated' : 'Payment Voucher Submitted',
+                    $voucher['number'] . ' submitted for approval for ' . $voucher['ir_number']
+                    . ($oldPath ? '. Previous approval and evidence invalidated.' : '.'));
             });
         } catch (\Throwable $exception) {
             if ($newPath) Storage::disk('local')->delete($newPath);
@@ -2093,20 +2132,61 @@ public function showLocalOrder(
         if ($oldPath) Storage::disk('local')->delete($oldPath);
         if ($oldEvidence) Storage::disk('local')->delete($oldEvidence);
 
-        return back()->with('success', $oldPath
-            ? 'Payment voucher regenerated. Review the corrected PDF. Bendahari must upload new payment evidence before payment.'
-            : 'Payment voucher generated. Review the PDF. The voucher is now available to Bendahari for payment processing.');
+        return back()->with('success', 'Payment voucher submitted for Finance Officer approval. Payment remains pending.');
+    }
+
+    public function approvePaymentVoucher(Request $request, DeliveryOrder $deliveryOrder): RedirectResponse
+    {
+        $this->authorizeFinanceVoucher($deliveryOrder, true);
+        $data = $request->validate(['voucher_revision' => ['required', 'string', 'size:64']]);
+        $newPath = null; $oldPath = null; $oldEvidence = null;
+        try {
+            DB::transaction(function () use ($deliveryOrder, $data, &$newPath, &$oldPath, &$oldEvidence) {
+                $delivery = $this->lockPaymentRecord($deliveryOrder);
+                $this->authorizeFinanceVoucher($delivery, true);
+                [$metadata, $items] = $this->paymentVoucherContext($delivery);
+                $voucher = $delivery->voucher_details ?? [];
+                abort_if((int) ($voucher['prepared_by_user_id'] ?? 0) === (int) auth()->id(), 403,
+                    'You cannot approve your own voucher.');
+                $this->requirePaymentCondition($delivery->hasCurrentVoucher() && !$delivery->voucher_approved_at
+                    && Storage::disk('local')->exists($delivery->voucher_file_path),
+                    'A prepared, unapproved voucher is required.');
+                $this->requirePaymentCondition(hash_equals(hash('sha256', $delivery->voucher_file_path), $data['voucher_revision']),
+                    'The voucher has changed. Review the current PDF.');
+                foreach ($metadata as $field => $value) {
+                    $this->requirePaymentCondition(($voucher[$field] ?? null) === $value,
+                        'The voucher no longer matches the approved order. Ask the preparer to regenerate it.');
+                }
+                $approvedAt = now()->toDateTimeString();
+                $voucher['approved_by'] = auth()->user()->user_name;
+                $voucher['approved_by_user_id'] = auth()->id();
+                $voucher['approved_at'] = $approvedAt;
+                $oldPath = $delivery->voucher_file_path;
+                $oldEvidence = $delivery->payment_evidence_path;
+                $newPath = 'payment_vouchers/' . Str::uuid() . '.pdf';
+                $pdf = Pdf::loadView('execution.paymentVoucherPdf', compact('voucher', 'items'))->setPaper('a4', 'portrait')->output();
+                if (!Storage::disk('local')->put($newPath, $pdf)) {
+                    throw new \RuntimeException('Could not save approved voucher PDF.');
+                }
+                $delivery->update(['voucher_details' => $voucher, 'voucher_file_path' => $newPath,
+                    'voucher_approved_by' => auth()->id(), 'voucher_approved_at' => $approvedAt,
+                    'payment_evidence_path' => null]);
+                $this->logPaymentActivity($delivery, 'Payment Voucher Approved', $voucher['number'] . ' approved for ' . $delivery->ir_number . '.');
+            });
+        } catch (\Throwable $exception) {
+            if ($newPath) Storage::disk('local')->delete($newPath);
+            throw $exception;
+        }
+        if ($oldPath) Storage::disk('local')->delete($oldPath);
+        if ($oldEvidence) Storage::disk('local')->delete($oldEvidence);
+        return back()->with('success', 'Payment voucher approved and available to Bendahari.');
     }
 
     private function requireFinalizedPaymentVoucher(DeliveryOrder $delivery): void
     {
-        $this->requirePaymentCondition($delivery->invoice_verification_status === 'Verified'
-            && $delivery->invoice_verified_by && $delivery->invoice_verified_at
-            && ($delivery->voucher_details['generation_mode'] ?? null) === 'finance_direct'
-            && !empty($delivery->voucher_details['confirmed_at'])
-            && $delivery->voucher_file_path
+        $this->requirePaymentCondition($delivery->hasApprovedVoucher()
             && Storage::disk('local')->exists($delivery->voucher_file_path),
-            'A finalized payment voucher is required.');
+            'An approved Finance Officer payment voucher is required.');
     }
 
     public function uploadPaymentEvidence(Request $request, DeliveryOrder $deliveryOrder): RedirectResponse
@@ -2159,7 +2239,7 @@ public function showLocalOrder(
                 'Upload demonstration payment evidence before confirming payment.');
             $delivery->update(['payment_status' => 'Paid', 'paid_at' => now()]);
             $this->logPaymentActivity($delivery, 'Bendahari Marked Payment as Paid',
-                'Simulated payment completed for ' . $metadata['lo_number'] . ' using voucher ' . $delivery->voucher_details['number'] . '. No funds transferred.');
+                'Simulated payment completed for ' . $metadata['ir_number'] . ' / ' . $metadata['lo_number'] . ' using voucher ' . $delivery->voucher_details['number'] . '. No funds transferred.');
         });
         return redirect()->route('bendahari.payments.history')->with('success', 'Simulated payment recorded as Paid.');
     }
@@ -2178,6 +2258,7 @@ public function showLocalOrder(
         $this->authorizePaymentReview($deliveryOrder);
         abort_unless(in_array(auth()->user()->role, ['finance_officer', 'bendahari'], true), 403);
 
+        abort_unless($deliveryOrder->payment_status === 'Paid' || $deliveryOrder->hasCurrentVoucher(), 403);
         return $this->paymentPdfResponse($deliveryOrder->voucher_file_path, 'Voucher-' . $deliveryOrder->getKey() . '.pdf');
     }
 
@@ -2186,6 +2267,7 @@ public function showLocalOrder(
         $this->authorizePaymentReview($deliveryOrder);
         abort_unless(in_array(auth()->user()->role, ['finance_officer', 'bendahari'], true), 403);
 
+        abort_unless($deliveryOrder->payment_status === 'Paid' || $deliveryOrder->hasCurrentVoucher(), 403);
         return $this->paymentPdfResponse($deliveryOrder->voucher_file_path, ($deliveryOrder->voucher_details['number'] ?? 'Voucher-' . $deliveryOrder->getKey()) . '.pdf', true);
     }
 
@@ -2415,8 +2497,7 @@ public function financeLOQueue(Request $request): View
 {
     $user = auth()->user();
 
-    abort_unless($user?->role === 'finance_officer', 403);
-    abort_if($user->ptj_id === null, 403, 'No PTJ department assigned. Please contact the administrator.');
+    abort_unless($user?->canPrepareLocalOrder(), 403);
 
     $limit = ProcurementValueClassifier::DELEGATED_LIMIT_CENTS / 100;
     $max = ProcurementValueClassifier::DIRECT_PURCHASE_LIMIT_CENTS / 100;

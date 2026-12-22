@@ -639,6 +639,7 @@ foreach ([
             } elseif ($role === 'ptj') {
                 Route::post('/{deliveryOrder}/resubmit', [ExecutionController::class, 'resubmitInvoice'])->name('resubmit');
             } else {
+                Route::post('/{deliveryOrder}/voucher/approve', [ExecutionController::class, 'approvePaymentVoucher'])->name('voucher.approve');
                 Route::post('/{deliveryOrder}/voucher/generate', [ExecutionController::class, 'generatePaymentVoucher'])->name('voucher.generate');
                 Route::get('/{deliveryOrder}/voucher', [ExecutionController::class, 'viewPaymentVoucher'])->name('voucher.view');
                 Route::get('/{deliveryOrder}/voucher/download', [ExecutionController::class, 'downloadPaymentVoucher'])->name('voucher.download');

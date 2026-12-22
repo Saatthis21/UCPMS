@@ -89,36 +89,39 @@
 
 @section('content')
 <div class="fo-dashboard">
+    @php
+        $officer = auth()->user();
+    @endphp
     <header class="fo-header">
         <h1>Finance Officer Dashboard</h1>
-        <p>Welcome, {{ auth()->user()->user_name }}. Prepare Local Orders and payment vouchers for your assigned PTJ.</p>
-        <p><strong>Assigned PTJ:</strong> {{ auth()->user()->ptjDepartment?->department_name ?? 'Unassigned' }}</p>
+        <p>Welcome, {{ $officer->user_name }}. Manage your assigned procurement and payment responsibilities.</p>
+        <p><strong>Access scope:</strong> {{ $officer->canApproveVoucher() ? 'Jabatan Bendahari · All PTJs (Voucher Approval)' : ($officer->ptjDepartment?->department_name ?? 'Unassigned') }}</p>
     </header>
 
+    @if ($officer->canPrepareLocalOrder())
     <section class="fo-panel">
         <span class="fo-label">Finance Officer · Order Execution</span>
         <h2>Local Order Preparation</h2>
         <p>Prepare Draft Local Orders for KJ-approved lower-value requests and for higher-value requests with a verified Approved JKSH B decision.</p>
-        @if (auth()->user()->ptj_id !== null)
-            <a href="{{ route('finance.lo.index') }}" class="fo-action">
-                Open Local Order Preparation
-            </a>
-        @else
-            <div class="fo-note">No PTJ department assigned. Please contact your system administrator to enable Local Order Preparation.</div>
-        @endif
-    </section>
-
-    
-    @if (auth()->user()->ptj_id !== null)
-    <section class="fo-panel">
-        <span class="fo-label">Finance Officer · Payment Preparation</span>
-        <h2>Payment Vouchers</h2>
-        <p>Review KJ-verified invoices from your assigned PTJ and generate payment vouchers for Bendahari.</p>
-        <a href="{{ route('finance.vouchers.index') }}" class="fo-action">Open Payment Vouchers</a>
+        <a href="{{ route('finance.lo.index') }}" class="fo-action">Open Local Order Preparation</a>
     </section>
     @endif
+
+    
+    @if (auth()->user()->canPrepareVoucher() || auth()->user()->canApproveVoucher())
+    <section class="fo-panel">
+        <span class="fo-label">Finance Officer · {{ auth()->user()->canApproveVoucher() ? 'Approver' : 'Preparer' }}</span>
+        <h2>Payment Vouchers</h2>
+        <p>{{ auth()->user()->canApproveVoucher() ? 'Review and approve vouchers submitted by departmental Finance Preparers across all PTJs.' : 'Prepare vouchers for verified invoices and submit them for approval.' }}</p>
+        <a href="{{ route('finance.vouchers.index') }}" class="fo-action">{{ auth()->user()->canApproveVoucher() ? 'Review Payment Vouchers' : 'Prepare Payment Vouchers' }}</a>
+    </section>
+    @else
+    <div class="fo-note">Voucher access is not configured for this account. Contact your administrator. @if ($officer->canPrepareLocalOrder()) Local Order preparation remains available for your assigned PTJ. @endif</div>
+    @endif
+    @if ($officer->canPrepareLocalOrder() || $officer->canApproveVoucher())
     <section class="fo-panel">
         <h2>How your workflow works</h2>
+        @if ($officer->canPrepareLocalOrder())
         <h3 style="margin:0 0 8px;font-size:14px;color:var(--navy);">Local Order Preparation</h3>
         <ol class="fo-steps">
             <li>Review an eligible lower-value KJ-approved request or higher-value verified JKSH B approval.</li>
@@ -129,13 +132,24 @@
         <div class="fo-note" style="margin-top:16px;">
             Higher-value requests are eligible only after JKSH B approval has been verified by Bendahari. Routing remains higher-value when the original procurement value exceeds RM20,000, even if the final selected quotation is RM20,000 or less.
         </div>
+        @endif
+        @if ($officer->canPrepareVoucher())
         <h3 style="margin:22px 0 8px;font-size:14px;color:var(--navy);">Payment Voucher Preparation</h3>
         <ol class="fo-steps">
             <li>Open a KJ-verified invoice from your assigned PTJ.</li>
             <li>Review the Local Order, Delivery Order, supplier invoice and approved amount.</li>
-            <li>Enter the supplier invoice reference and generate the payment voucher.</li>
-            <li>Bendahari reviews the prepared voucher and records simulated payment. The Finance Officer does not execute payment.</li>
+            <li>The preparer submits the voucher using the supplier invoice number and IR already registered by PTJ.</li>
+            <li>A central Finance Approver reviews and approves the voucher. Bendahari then records simulated payment.</li>
         </ol>
+        @elseif ($officer->canApproveVoucher())
+        <ol class="fo-steps">
+            <li>Open a submitted payment voucher from any PTJ.</li>
+            <li>Review the voucher, Local Order, Delivery Order and supplier invoice.</li>
+            <li>Approve the voucher only if it matches the supporting documents and was prepared by another officer.</li>
+            <li>Bendahari records simulated payment after approval.</li>
+        </ol>
+        @endif
     </section>
+    @endif
 </div>
 @endsection

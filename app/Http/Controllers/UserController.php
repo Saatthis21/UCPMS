@@ -335,13 +335,14 @@ class UserController extends Controller
                     ]),
                 ],
 
+                'finance_permission' => [Rule::requiredIf($request->input('role') === 'finance_officer'), 'nullable', Rule::in(['preparer', 'approver'])],
                 'ptj_id' => [
+                    Rule::excludeIf($request->input('role') === 'finance_officer'
+                        && $request->input('finance_permission') === 'approver'),
                     Rule::requiredIf(
-                        in_array(
-                            $request->input('role'),
-                            ['ptj', 'kj', 'verifier', 'finance_officer'],
-                            true
-                        )
+                        in_array($request->input('role'), ['ptj', 'kj', 'verifier'], true)
+                        || ($request->input('role') === 'finance_officer'
+                            && $request->input('finance_permission') !== 'approver')
                     ),
                     'nullable',
                     'integer',
@@ -365,7 +366,7 @@ class UserController extends Controller
                     'This email address is already registered in UCPMS.',
 
                'ptj_id.required' =>
-                     'PTJ Department is required for PTJ, KJ, Verifier, and Finance Officer users.',
+                     'PTJ Department is required for PTJ, KJ, Verifier, and Finance Officer Preparer users.',
 
                 'ptj_id.exists' =>
                     'Please select a valid active PTJ Department.',
@@ -381,8 +382,8 @@ class UserController extends Controller
         | PTJ Department Assignment Based on Role
         |--------------------------------------------------------------------------
         |
-        | PTJ, KJ, Verifier and Finance Officer must have a PTJ assignment.
-        | Bendahari and Urus Setia do not require PTJ mapping.
+        | PTJ, KJ, Verifier and Finance Officer Preparers must have a PTJ assignment.
+        | Central Finance Approvers, Bendahari and Urus Setia have no PTJ mapping.
         |
         */
 
@@ -390,7 +391,8 @@ class UserController extends Controller
             $validated['role'],
             ['bendahari', 'urus_setia'],
             true
-        )) {
+        ) || ($validated['role'] === 'finance_officer'
+            && $validated['finance_permission'] === 'approver')) {
             $validated['ptj_id'] = null;
         }
 
@@ -418,6 +420,7 @@ class UserController extends Controller
 
                 'ptj_id' =>
                     $validated['ptj_id'] ?? null,
+                'finance_permission' => $validated['role'] === 'finance_officer' ? $validated['finance_permission'] : null,
 
                 /*
                 | User model has:
@@ -468,6 +471,7 @@ class UserController extends Controller
                                 . $newUser->ptj_id
                             : ' with no PTJ mapping'
                     )
+                    . ($newUser->finance_permission ? ' / voucher permission ' . $newUser->finance_permission : '')
                     . '.',
             ]);
         });
@@ -527,13 +531,14 @@ class UserController extends Controller
                     ]),
                 ],
 
+                'finance_permission' => [Rule::requiredIf($request->input('role') === 'finance_officer'), 'nullable', Rule::in(['preparer', 'approver'])],
                 'ptj_id' => [
+                    Rule::excludeIf($request->input('role') === 'finance_officer'
+                        && $request->input('finance_permission') === 'approver'),
                     Rule::requiredIf(
-                        fn () => in_array(
-                            $request->role,
-                            ['ptj', 'kj', 'verifier', 'finance_officer'],
-                            true
-                        )
+                        in_array($request->input('role'), ['ptj', 'kj', 'verifier'], true)
+                        || ($request->input('role') === 'finance_officer'
+                            && $request->input('finance_permission') !== 'approver')
                     ),
 
                     'nullable',
@@ -552,7 +557,7 @@ class UserController extends Controller
             ],
             [
                 'ptj_id.required' =>
-                     'PTJ Department is required for PTJ, KJ, Verifier, and Finance Officer users.',
+                     'PTJ Department is required for PTJ, KJ, Verifier, and Finance Officer Preparer users.',
 
                 'ptj_id.exists' =>
                     'Please select a valid active PTJ Department.',
@@ -565,7 +570,7 @@ class UserController extends Controller
         | PTJ Department Assignment Based on Role
         |--------------------------------------------------------------------------
         |
-        | Finance Officer must have a PTJ assignment; Bendahari and Urus Setia do not.
+        | Finance Preparers require a PTJ; central Finance Approvers do not.
         |
         */
 
@@ -573,7 +578,8 @@ class UserController extends Controller
             $validated['role'],
             ['bendahari', 'urus_setia'],
             true
-        )) {
+        ) || ($validated['role'] === 'finance_officer'
+            && $validated['finance_permission'] === 'approver')) {
             $validated['ptj_id'] = null;
         }
 
@@ -598,8 +604,12 @@ class UserController extends Controller
             $validated['ptj_id'] ?? null;
 
 
+        $oldPermission = $user->finance_permission;
+        $newPermission = $newRole === 'finance_officer' ? $validated['finance_permission'] : null;
+
         DB::transaction(function () use (
             $user,
+            $oldPermission, $newPermission,
             $oldRole,
             $oldPtjId,
             $newRole,
@@ -618,6 +628,7 @@ class UserController extends Controller
 
                 'ptj_id' =>
                     $newPtjId,
+                'finance_permission' => $newPermission,
             ]);
 
 
@@ -628,7 +639,7 @@ class UserController extends Controller
             */
 
             if (
-                $oldRole !== $newRole
+                $oldPermission !== $newPermission || $oldRole !== $newRole
                 ||
                 (string) $oldPtjId
                     !==
@@ -656,7 +667,7 @@ class UserController extends Controller
                         . $newRole
                         . ' / PTJ '
                         . ($newPtjId ?? 'Not Applicable')
-                        . '.',
+                        . ' / Voucher permission: ' . ($oldPermission ?? 'None') . ' → ' . ($newPermission ?? 'None') . '.',
                 ]);
             }
         });

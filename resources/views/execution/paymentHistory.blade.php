@@ -736,7 +736,7 @@
                 name="search"
                 value="{{ $search }}"
                 class="search-input"
-                placeholder="Search request, LO, DO, voucher or vendor..."
+                placeholder="Search IR, invoice, request, LO, DO, voucher or vendor..."
             >
 
             <button
@@ -760,7 +760,7 @@
 
                 <tr>
 
-                    <th>Request ID</th>
+                    <th>IR / Request ID</th>
 
                     <th>PTJ Department</th>
 
@@ -808,6 +808,12 @@
 
                             <div class="request-id">
 
+                                {{ $payment->ir_number ?? 'IR not recorded' }}
+                            </div>
+                            <div class="sub-value">
+                                Invoice: {{ $payment->invoice_reference ?? 'Not recorded' }}
+                            </div>
+                            <div class="sub-value">
                                 REQ-{{
                                     str_pad(
                                         $procurementRequest
@@ -900,10 +906,7 @@
                             <div class="main-value">
 
                                 {{
-                                    ($payment->paid_at ?? $payment->updated_at)
-                                        ->format(
-                                            'd M Y, h:i A'
-                                        )
+                                    $payment->paid_at?->format('d M Y, h:i A') ?? 'Not recorded (historical)'
                                 }}
 
                             </div>

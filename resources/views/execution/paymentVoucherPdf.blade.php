@@ -30,7 +30,7 @@
     <h1>UCPMS</h1>
     <div class="sub">University Centralised Procurement Management System</div>
     <h1>PAYMENT VOUCHER / BAUCAR BAYARAN</h1>
-    <div class="sub">Generated in UCPMS</div>
+    <div class="sub">{{ !empty($voucher['approved_at']) ? 'Approved for simulated payment' : 'Awaiting Finance Officer approval — not eligible for payment' }}</div>
 </div>
 <table class="info">
     <tr><td>Voucher No.</td><td><strong>{{ $voucher['number'] }}</strong></td></tr>
@@ -38,7 +38,8 @@
     <tr><td>Procurement Request No.</td><td>{{ $voucher['request_reference'] ?? '—' }}</td></tr>
     <tr><td>Local Order No.</td><td>{{ $voucher['lo_number'] }}</td></tr>
     <tr><td>Delivery Order No.</td><td>{{ $voucher['do_number'] }}</td></tr>
-    <tr><td>Invoice No.</td><td>{{ $voucher['invoice_reference'] }}</td></tr>
+    <tr><td>Invoice Registration (IR)</td><td>{{ $voucher['ir_number'] ?? 'Not recorded' }}</td></tr>
+    <tr><td>Supplier Invoice No.</td><td>{{ $voucher['invoice_reference'] }}</td></tr>
     <tr><td>Payee</td><td>{{ $voucher['payee'] }}</td></tr>
     <tr><td>Supplier SSM No.</td><td>{{ $voucher['vendor_ssm'] ?? '—' }}</td></tr>
     <tr><td>Department</td><td>{{ $voucher['department'] }}</td></tr>
@@ -61,8 +62,10 @@
 <ul><li>Local Order</li><li>Delivery Order</li><li>Supplier Invoice</li></ul>
 <div class="note">
     <strong>Prepared by:</strong> {{ $voucher['drafted_by'] }} — {{ $voucher['reviewed_role'] }}<br>
-    <strong>Generated date and time:</strong> {{ \Illuminate\Support\Carbon::parse($voucher['confirmed_at'])->format('d/m/Y H:i') }}
+    <strong>Preparation date and time:</strong> {{ \Illuminate\Support\Carbon::parse($voucher['confirmed_at'])->format('d/m/Y H:i') }}<br>
+    <strong>Approved by:</strong> {{ $voucher['approved_by'] ?? 'Awaiting approval' }}<br>
+    <strong>Approval date and time:</strong> {{ !empty($voucher['approved_at']) ? \Illuminate\Support\Carbon::parse($voucher['approved_at'])->format('d/m/Y H:i') : '—' }}
 </div>
-<div class="footer">System-generated demonstration voucher. Not valid for actual financial transactions. This document records voucher preparation, not proof that payment has occurred.</div>
+<div class="footer">System-generated demonstration voucher. Not valid for actual financial transactions. This document records voucher preparation and approval status, not proof that payment has occurred.</div>
 </body>
 </html>

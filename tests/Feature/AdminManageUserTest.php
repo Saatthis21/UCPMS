@@ -248,6 +248,7 @@ public function test_admin_can_update_user_role(): void
     $this->actingAs($admin)
         ->put(route('admin.users.update', $target), [
             'role' => 'finance_officer',
+            'finance_permission' => 'approver',
             'ptj_id' => $department->getKey(),
         ])
         ->assertSessionHasNoErrors()
@@ -256,7 +257,32 @@ public function test_admin_can_update_user_role(): void
     $target->refresh();
 
     $this->assertSame('finance_officer', $target->role);
+    $this->assertSame('approver', $target->finance_permission);
+    $this->assertTrue($target->canApproveVoucher());
+    $this->assertNull($target->ptj_id);
+    $this->assertFalse($target->canPrepareLocalOrder());
+
+    // Changing a central approver to a preparer requires an active PTJ.
+    $this->put(route('admin.users.update', $target), [
+        'role' => 'finance_officer', 'finance_permission' => 'preparer',
+    ])->assertSessionHasErrors('ptj_id');
+    $this->put(route('admin.users.update', $target), [
+        'role' => 'finance_officer', 'finance_permission' => 'preparer',
+        'ptj_id' => $department->getKey(),
+    ])->assertSessionHasNoErrors();
+    $target->refresh();
     $this->assertEquals($department->getKey(), $target->ptj_id);
+    $this->assertTrue($target->canPrepareVoucher());
+    $this->assertTrue($target->canPrepareLocalOrder());
+
+    // Re-save an old departmental approver to remove the outdated mapping.
+    $target->update(['finance_permission' => 'approver']);
+    $this->assertFalse($target->fresh()->canApproveVoucher());
+    $this->put(route('admin.users.update', $target), [
+        'role' => 'finance_officer', 'finance_permission' => 'approver',
+    ])->assertSessionHasNoErrors();
+    $this->assertNull($target->fresh()->ptj_id);
+    $this->assertTrue($target->fresh()->canApproveVoucher());
 
     $this->assertDatabaseHas('audit_logs', [
         'user_id' => $admin->getKey(),
@@ -286,14 +312,42 @@ public function test_finance_officer_creation_requires_active_ptj(): void
     $payload['ptj_id'] = $department->getKey();
     $this->post(route('admin.users.store'), $payload)->assertSessionHasErrors('ptj_id');
     $department->update(['is_active' => true]);
+    $this->post(route('admin.users.store'), $payload)->assertSessionHasErrors('finance_permission');
+    $payload['finance_permission'] = 'invalid';
+    $this->post(route('admin.users.store'), $payload)->assertSessionHasErrors('finance_permission');
+    $payload['finance_permission'] = 'preparer';
+    $withoutPtj = $payload;
+    unset($withoutPtj['ptj_id']);
+    $this->post(route('admin.users.store'), $withoutPtj)->assertSessionHasErrors('ptj_id');
     $this->post(route('admin.users.store'), $payload)
         ->assertSessionHasNoErrors()
         ->assertRedirect(route('admin.users.index'));
     $this->assertDatabaseHas('users', [
         'staff_id' => 'TESTFIN001',
         'role' => 'finance_officer',
+        'finance_permission' => 'preparer',
         'ptj_id' => $department->getKey(),
     ]);
+}
+
+public function test_admin_can_create_central_finance_approver_without_ptj(): void
+{
+    $admin = $this->createAdmin();
+    $this->actingAs($admin)->post(route('admin.users.store'), [
+        'user_name' => 'Central Approver',
+        'staff_id' => 'TESTAPP001',
+        'email' => 'testapp001@example.com',
+        'role' => 'finance_officer',
+        'finance_permission' => 'approver',
+        'password' => 'Password123!',
+        'password_confirmation' => 'Password123!',
+    ])->assertSessionHasNoErrors()->assertRedirect(route('admin.users.index'));
+
+    $approver = User::where('staff_id', 'TESTAPP001')->firstOrFail();
+    $this->assertNull($approver->ptj_id);
+    $this->assertTrue($approver->canApproveVoucher());
+    $this->assertFalse($approver->canPrepareVoucher());
+    $this->assertFalse($approver->canPrepareLocalOrder());
 }
 
 /**

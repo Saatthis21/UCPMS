@@ -1252,6 +1252,7 @@
                  BENDAHARI NAVIGATION
             ================================================== --}}
 
+                @if (auth()->user()->canPrepareLocalOrder())
                 <a
                     href="{{ route('finance.lo.index') }}"
                     class="nav-link {{ request()->routeIs('finance.lo.*') ? 'active' : '' }}"
@@ -1264,15 +1265,18 @@
                     </svg>
                     <span>Local Order Preparation</span>
                 </a>
+                @endif
 
+                @if (auth()->user()->canPrepareVoucher() || auth()->user()->canApproveVoucher())
                 <a href="{{ route('finance.vouchers.index') }}"
                    class="nav-link {{ request()->routeIs('finance.vouchers.*') ? 'active' : '' }}">
                     <svg viewBox="0 0 24 24" fill="none">
                         <rect x="4" y="4" width="16" height="16" rx="2" stroke="currentColor" stroke-width="1.8"/>
                         <path d="M8 9H16M8 13H14M8 17H12" stroke="currentColor" stroke-width="1.8"/>
                     </svg>
-                    <span>Payment Vouchers</span>
+                    <span>{{ auth()->user()->canApproveVoucher() ? 'Approve Vouchers' : 'Prepare Vouchers' }}</span>
                 </a>
+                @endif
 
 
             @elseif ($role === 'urus_setia')

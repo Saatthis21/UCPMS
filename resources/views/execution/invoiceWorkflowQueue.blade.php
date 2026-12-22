@@ -19,24 +19,26 @@
 @section('content')
 @php
     $role = auth()->user()->role;
+    $centralApprover = auth()->user()->canApproveVoucher();
     $title = match($role) {
         'kj' => 'Invoice Verification',
-        'finance_officer' => 'Payment Vouchers',
+        'finance_officer' => auth()->user()->canApproveVoucher() ? 'Payment Voucher Approval' : 'Payment Voucher Preparation',
         default => 'Invoice Status',
     };
 @endphp
 <h1 style="font-size:28px;font-weight:800;margin:0 0 8px;">{{ $title }}</h1>
-<p style="color:#68778a;margin:0;">{{ auth()->user()->ptjDepartment?->department_name }} · {{ $role === 'kj' ? 'Verify supplier invoices or return them for correction.' : ($role === 'finance_officer' ? 'Prepare vouchers for KJ-verified invoices.' : 'Check supplier invoice progress and correct returned invoices.') }}</p>
+<p style="color:#68778a;margin:0;">{{ $centralApprover ? 'Jabatan Bendahari · All PTJs' : auth()->user()->ptjDepartment?->department_name }} · {{ $role === 'kj' ? 'Verify supplier invoices or return them for correction.' : ($role === 'finance_officer' ? (auth()->user()->canApproveVoucher() ? 'Review and approve prepared vouchers.' : 'Prepare and submit vouchers for KJ-verified invoices.') : 'Check supplier invoice progress and correct returned invoices.') }}</p>
 <div class="workflow-card">
     <form class="workflow-search" method="GET" action="{{ route($prefix . '.index') }}">
-        <input type="search" name="search" value="{{ $search }}" placeholder="Search title, LO or DO">
+        <input type="search" name="search" value="{{ $search }}" placeholder="Search IR, invoice, title, LO or DO">
         <button class="workflow-link" type="submit">Search</button>
     </form>
     <div style="overflow-x:auto;">
         <table class="workflow-table">
             <thead>
                 <tr>
-                    <th>Request / Local Order</th>
+                    <th>IR / Invoice / Request</th>
+                    @if ($centralApprover)<th>PTJ Department</th>@endif
                     @if ($role !== 'ptj')
                         <th>Supplier</th><th>Delivery Order</th>
                     @endif
@@ -49,17 +51,19 @@
                     $lo = $record->localOrder;
                     $request = $lo->procurementRequest;
                     $status = $record->invoice_verification_status ?? ($record->payment_status === 'Paid' ? 'Historical' : 'Pending');
-                    $voucherReady = $status === 'Verified' && !empty($record->voucher_details['confirmed_at']) && $record->voucher_file_path && ($record->voucher_details['generation_mode'] ?? null) === 'finance_direct';
+                    $voucherReady = $record->hasCurrentVoucher();
                     $paymentProgress = match (true) {
-                        $record->payment_status === 'Paid' => 'Paid',
+                        $record->payment_status === 'Paid' => 'Paid' . ($record->paid_at ? ' · ' . $record->paid_at->format('d M Y') : ''),
                         $status === 'Returned' => 'Awaiting invoice correction',
                         $status !== 'Verified' => 'Awaiting invoice verification',
-                        $voucherReady => 'Awaiting Bendahari payment',
+                        $record->hasApprovedVoucher() => 'Awaiting Bendahari payment',
+                        $voucherReady => 'Awaiting voucher approval',
                         default => 'Awaiting voucher preparation',
                     };
                 @endphp
                 <tr>
-                    <td><strong>REQ-{{ str_pad($request->getKey(),4,'0',STR_PAD_LEFT) }}</strong><div>{{ $lo->lo_number }}</div><small>{{ $request->request_title }}</small></td>
+                    <td><strong>{{ $record->ir_number ?? 'IR not recorded' }}</strong><div>Invoice: {{ $record->invoice_reference ?? 'Not recorded' }}</div><div>REQ-{{ str_pad($request->getKey(),4,'0',STR_PAD_LEFT) }}</div><div>{{ $lo->lo_number }}</div><small>{{ $request->request_title }}</small></td>
+                    @if ($centralApprover)<td>{{ $request->ptjDepartment?->department_name ?? '—' }}</td>@endif
                     @if ($role !== 'ptj')
                         <td>{{ $lo->selectedQuotation?->vendor?->company_name ?? '—' }}</td>
                         <td>{{ $record->do_number }}</td>
@@ -70,7 +74,7 @@
                     <td><a class="workflow-link" href="{{ route($prefix . '.show', $record) }}">{{ $role === 'ptj' && $status === 'Returned' && $record->payment_status !== 'Paid' ? 'Correct Invoice' : 'View Details' }}</a></td>
                 </tr>
             @empty
-                <tr><td colspan="{{ $role === 'ptj' ? 5 : 7 }}" style="text-align:center;padding:24px;">No records available for your department.</td></tr>
+                <tr><td colspan="{{ $centralApprover ? 8 : ($role === 'ptj' ? 5 : 7) }}" style="text-align:center;padding:24px;">{{ $centralApprover ? 'No prepared vouchers available.' : 'No records available for your department.' }}</td></tr>
             @endforelse
             </tbody>
         </table>

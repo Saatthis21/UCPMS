@@ -942,7 +942,7 @@
 
             <div class="toolbar-description">
 
-                KJ-verified deliveries with a prepared Finance Officer voucher and payment status Pending.
+                KJ-verified deliveries with an approved Finance Officer voucher and payment status Pending.
 
             </div>
 
@@ -961,7 +961,7 @@
                 name="search"
                 value="{{ $search }}"
                 class="search-input"
-                placeholder="Search request, LO, DO, vendor or PTJ..."
+                placeholder="Search IR, invoice, request, LO, DO, vendor or PTJ..."
             >
 
             <button
@@ -989,7 +989,7 @@
                 <tr>
 
                     <th>
-                        Request ID
+                        IR / Request ID
                     </th>
 
                     <th>
@@ -1051,6 +1051,12 @@
 
                             <div class="request-link">
 
+                                {{ $payment->ir_number ?? 'IR not recorded' }}
+                            </div>
+                            <div class="sub-value">
+                                Invoice: {{ $payment->invoice_reference ?? 'Not recorded' }}
+                            </div>
+                            <div class="sub-value">
                                 REQ-{{
                                     str_pad(
                                         $procurementRequest

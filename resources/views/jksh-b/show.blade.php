@@ -129,7 +129,7 @@
         <div class="jksh-panel">
             <h2>{{ $record ? 'Correct and resubmit JKSH B record' : 'Record official JKSH B decision' }}</h2>
             <div class="jksh-note">
-                Record the committee's actual decision; the system does not conduct a committee vote.
+                Urus Setia records the committee's actual decision; the system does not conduct a committee vote.
                 <strong>Approved — KJ Selection:</strong> accept KJ's quotation without choosing again.
                 <strong>Approved — Committee-Selected Alternative:</strong> select a different submitted quotation.
                 <strong>Rejected:</strong> reject the procurement without selecting a quotation.
@@ -186,7 +186,7 @@
                            accept="application/pdf,.pdf" required>
                     <small style="color:#64748b;">Stored privately; a new file is required on resubmission. Previous versions remain retained for audit.</small>
                 </div>
-                <button class="jksh-action" type="submit">Submit decision to Bendahari</button>
+                <button class="jksh-action" type="submit">Submit Decision to Jabatan Bendahari</button>
             </form>
             <script>
                 document.addEventListener('DOMContentLoaded', () => {
