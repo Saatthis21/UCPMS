@@ -8,6 +8,7 @@ use App\Models\ProcurementRequest;
 use App\Models\PtjBudget;
 use App\Models\PtjDepartment;
 use App\Models\User;
+use App\Services\ProcurementValueClassifier;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -17,6 +18,7 @@ use Illuminate\Support\Str;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
@@ -211,61 +213,47 @@ class ReportController extends Controller
      *
      * One focused report combines the PTJ's own procurement activity with the
      * later Local Order / delivery / payment position for the same procurement
-     * request cohort. Date filtering is based on procurement request submission.
+     * request cohort. Date filtering is based on procurement request creation.
      */
     private function ptjDepartmentProcurementOrderReport(
         Request $request,
         User $user,
         bool $forExport = false
     ): array {
-        abort_unless(
-            $user->role === 'ptj',
-            403,
-            'You are not authorised to access the PTJ report.'
-        );
-
-        abort_if(
-            !$user->ptj_id,
-            403,
-            'Your account is not assigned to a PTJ department.'
-        );
+        abort_unless($user->role === 'ptj', 403, 'You are not authorised to access the PTJ report.');
+        abort_if(!$user->ptj_id, 403, 'Your account is not assigned to a PTJ department.');
 
         $department = $user->ptjDepartment;
+        abort_if(!$department, 403, 'Your PTJ department could not be found.');
 
-        abort_if(
-            !$department,
-            403,
-            'Your PTJ department could not be found.'
-        );
-
-        $statusLabels = $this->statusLabels();
-        $finalApprovedStatuses = $this->finalApprovedStatuses();
+        // PTJ-specific labels; other report roles continue to use their existing labels.
+        $statusLabels = array_replace($this->statusLabels(), [
+            'Pending_Verifier' => 'Pending PTJ Verification',
+            'Pending_Verifier_Edit' => 'Returned by PTJ Verifier',
+            'Pending_Edit' => 'Returned by KJ',
+            'Approved_KJ' => 'KJ Approved',
+            'Pending_JKSH_Correction' => 'JKSH B Correction (Secretariat)',
+            'Approved_JKSH' => 'JKSH B Verified - LO Pending',
+            'Completed' => 'Procurement Completed',
+        ]);
 
         $validated = $request->validate(
             [
                 'date_from' => ['nullable', 'date'],
                 'date_to' => ['nullable', 'date', 'after_or_equal:date_from'],
-                'status' => [
-                    'nullable',
-                    Rule::in(array_merge(['all'], array_keys($statusLabels))),
-                ],
+                'status' => ['nullable', Rule::in(array_merge(['all'], array_keys($statusLabels)))],
             ],
             [
-                'date_to.after_or_equal' =>
-                    'Date To must be the same as or later than Date From.',
-                'status.in' =>
-                    'Please select a valid procurement status.',
+                'date_to.after_or_equal' => 'Date To must be the same as or later than Date From.',
+                'status.in' => 'Please select a valid procurement status.',
             ]
         );
 
-        $dateFrom = $validated['date_from']
-            ?? now()->startOfYear()->toDateString();
-
-        $dateTo = $validated['date_to']
-            ?? now()->endOfYear()->toDateString();
-
+        $dateFrom = $validated['date_from'] ?? now()->startOfYear()->toDateString();
+        $dateTo = $validated['date_to'] ?? now()->endOfYear()->toDateString();
         $status = $validated['status'] ?? 'all';
 
+        // The filter is based on creation date, not a submission timestamp.
         $baseQuery = ProcurementRequest::query()
             ->where('ptj_id', $user->ptj_id)
             ->whereDate('created_at', '>=', $dateFrom)
@@ -275,114 +263,72 @@ class ReportController extends Controller
             $baseQuery->where('request_status', $status);
         }
 
-        $totalRequests = (clone $baseQuery)->count();
-
-        $finalApprovedValue = (float) (clone $baseQuery)
-            ->whereIn('request_status', $finalApprovedStatuses)
-            ->sum('approved_amount');
-
-        $requestsRequiringAction = (clone $baseQuery)
-            ->where('request_status', 'Pending_Edit')
-            ->count();
-
-        $completedRequests = (clone $baseQuery)
-            ->where('request_status', 'Completed')
-            ->count();
-
         $lifecycle = [
-            'under_review' => (clone $baseQuery)
-                ->whereIn('request_status', ['Pending_KJ', 'Approved_KJ'])
-                ->count(),
-            'amendment' => (clone $baseQuery)
-                ->where('request_status', 'Pending_Edit')
-                ->count(),
-            'rejected' => (clone $baseQuery)
-                ->whereIn('request_status', ['Rejected_KJ', 'Rejected_Bendahari'])
-                ->count(),
-            'execution' => (clone $baseQuery)
-                ->whereIn(
-                    'request_status',
-                    ['Approved_Bendahari', 'LO_Generated', 'Delivery_Received']
-                )
-                ->count(),
-            'completed' => $completedRequests,
+            'draft' => 0,
+            'under_review' => 0,
+            'amendment' => 0,
+            'rejected' => 0,
+            'execution' => 0,
+            'completed' => 0,
+            'deferred' => 0,
+            'other' => 0,
         ];
 
-        $orderBaseQuery = LocalOrder::query()
-            ->whereHas(
-                'procurementRequest',
-                function ($query) use ($user, $dateFrom, $dateTo, $status) {
-                    $query
-                        ->where('ptj_id', $user->ptj_id)
-                        ->whereDate('created_at', '>=', $dateFrom)
-                        ->whereDate('created_at', '<=', $dateTo);
+        $totalRequests = 0;
+        $finalApprovedCents = 0;
 
-                    if ($status !== 'all') {
-                        $query->where('request_status', $status);
-                    }
+        // Apply the same approval calculation to the whole filtered request set
+        // and each visible/exported row. Read only the fields needed for totals.
+        foreach ((clone $baseQuery)
+            ->select(['procurement_request_id', 'request_status', 'estimated_amount', 'approved_amount'])
+            ->lazyById(500, 'procurement_request_id') as $record) {
+            $totalRequests++;
+            $lifecycle[$this->ptjReportLifecycleGroup($record)]++;
+
+            if ($this->ptjReportIsFinallyApproved($record) && $record->approved_amount !== null) {
+                $finalApprovedCents += ProcurementValueClassifier::cents($record->approved_amount);
+            }
+        }
+
+        // Include only authorised orders in order/delivery/payment totals.
+        $orderBaseQuery = LocalOrder::query()
+            ->whereIn('lo_status', ['Generated', 'Delivered', 'Closed'])
+            ->whereHas('procurementRequest', function ($query) use ($user, $dateFrom, $dateTo, $status) {
+                $query->where('ptj_id', $user->ptj_id)
+                    ->whereDate('created_at', '>=', $dateFrom)
+                    ->whereDate('created_at', '<=', $dateTo);
+
+                if ($status !== 'all') {
+                    $query->where('request_status', $status);
                 }
-            );
+            });
 
         $localOrders = (clone $orderBaseQuery)->count();
-
-        $awaitingDelivery = (clone $orderBaseQuery)
-            ->doesntHave('deliveryOrder')
-            ->count();
-
+        $awaitingDelivery = (clone $orderBaseQuery)->doesntHave('deliveryOrder')->count();
         $paymentPending = (clone $orderBaseQuery)
-            ->whereHas(
-                'deliveryOrder',
-                fn ($query) => $query->where('payment_status', 'Pending')
-            )
+            ->whereHas('deliveryOrder', fn ($query) => $query->where('payment_status', 'Pending'))
             ->count();
-
         $paidOrders = (clone $orderBaseQuery)
-            ->whereHas(
-                'deliveryOrder',
-                fn ($query) => $query->where('payment_status', 'Paid')
-            )
+            ->whereHas('deliveryOrder', fn ($query) => $query->where('payment_status', 'Paid'))
             ->count();
-
-        $monthlyRecords = (clone $baseQuery)
-            ->selectRaw(
-                "DATE_FORMAT(created_at, '%Y-%m') as month_key,
-                 COUNT(*) as total_requests,
-                 SUM(CASE WHEN request_status IN (
-                    'Approved_Bendahari',
-                    'LO_Generated',
-                    'Delivery_Received',
-                    'Completed'
-                 ) THEN 1 ELSE 0 END) as final_approved_requests"
-            )
-            ->groupBy('month_key')
-            ->orderBy('month_key')
-            ->get();
-
-        $monthlyLabels = [];
-        $monthlyRequestValues = [];
-        $monthlyFinalApprovedValues = [];
-
-        foreach ($monthlyRecords as $record) {
-            $monthlyLabels[] = Carbon::createFromFormat('Y-m', $record->month_key)
-                ->format('M Y');
-            $monthlyRequestValues[] = (int) $record->total_requests;
-            $monthlyFinalApprovedValues[] = (int) $record->final_approved_requests;
-        }
 
         $recordsQuery = (clone $baseQuery)
             ->with([
-                'user',
                 'selectedQuotation.vendor',
                 'localOrder.selectedQuotation.vendor',
                 'localOrder.deliveryOrder',
             ])
-            ->latest('created_at');
+            ->latest('created_at')
+            ->orderByDesc('procurement_request_id');
 
-        $records = $forExport
-            ? $recordsQuery->get()
-            : $recordsQuery
-                ->paginate(10, ['*'], 'ptj_report_page')
-                ->withQueryString();
+        if ($forExport) {
+            $records = $recordsQuery->get()
+                ->map(fn (ProcurementRequest $record) => $this->ptjReportRow($record, $statusLabels));
+        } else {
+            $records = $recordsQuery->paginate(10, ['*'], 'ptj_report_page')->withQueryString();
+            $records->setCollection($records->getCollection()
+                ->map(fn (ProcurementRequest $record) => $this->ptjReportRow($record, $statusLabels)));
+        }
 
         return [
             'ptjDepartment' => $department,
@@ -390,20 +336,230 @@ class ReportController extends Controller
             'ptjDateTo' => $dateTo,
             'ptjStatus' => $status,
             'ptjStatusLabels' => $statusLabels,
-            'ptjFinalApprovedStatuses' => $finalApprovedStatuses,
             'ptjTotalRequests' => $totalRequests,
-            'ptjFinalApprovedValue' => $finalApprovedValue,
-            'ptjRequestsRequiringAction' => $requestsRequiringAction,
-            'ptjCompletedRequests' => $completedRequests,
+            'ptjFinalApprovedValue' => $finalApprovedCents / 100,
+            'ptjRequestsRequiringAction' => $lifecycle['amendment'],
+            'ptjCompletedRequests' => $lifecycle['completed'],
             'ptjLifecycle' => $lifecycle,
             'ptjLocalOrders' => $localOrders,
             'ptjAwaitingDelivery' => $awaitingDelivery,
             'ptjPaymentPending' => $paymentPending,
             'ptjPaidOrders' => $paidOrders,
-            'ptjMonthlyLabels' => $monthlyLabels,
-            'ptjMonthlyRequestValues' => $monthlyRequestValues,
-            'ptjMonthlyFinalApprovedValues' => $monthlyFinalApprovedValues,
             'ptjReportRecords' => $records,
+        ];
+    }
+
+    /**
+     * KJ approval completes procurement approval for lower-value requests only.
+     * Higher-value requests still need the verified JKSH B decision.
+     */
+    private function ptjReportIsFinallyApproved(ProcurementRequest $record): bool
+    {
+        if (in_array($record->request_status, [
+            'Approved_JKSH', 'Approved_Bendahari', 'LO_Generated', 'Delivery_Received', 'Completed',
+        ], true)) {
+            return true;
+        }
+
+        return $record->request_status === 'Approved_KJ'
+            && $record->estimated_amount !== null
+            && $record->approved_amount !== null
+            && ProcurementValueClassifier::isLowerValue($record->estimated_amount, $record->approved_amount);
+    }
+
+    /**
+     * Each request belongs to exactly one summary category. Unknown or future
+     * statuses remain visible rather than disappearing from the total.
+     */
+    private function ptjReportLifecycleGroup(ProcurementRequest $record): string
+    {
+        return match ($record->request_status) {
+            'Draft' => 'draft',
+            'Pending_Verifier_Edit', 'Pending_Edit' => 'amendment',
+            'Rejected_KJ', 'Rejected_JKSH', 'Rejected_Bendahari' => 'rejected',
+            'Pending_Verifier', 'Pending_KJ',
+            'Pending_JKSH_Verification', 'Pending_JKSH_Correction' => 'under_review',
+            'Approved_KJ' => $this->ptjReportIsFinallyApproved($record) ? 'execution' : 'under_review',
+            'Approved_JKSH', 'Approved_Bendahari', 'LO_Generated', 'Delivery_Received' => 'execution',
+            'Completed' => 'completed',
+            'Deferred_JKSH' => 'deferred',
+            default => 'other',
+        };
+    }
+
+    /**
+     * Shared PTJ register presentation for the page, PDF and Excel.
+     * No internal draft LO numbers, voucher details or approval evidence are exposed.
+     */
+    private function ptjReportRow(ProcurementRequest $record, array $statusLabels): array
+    {
+        $lo = $record->localOrder;
+        $authorisedLo = $lo && in_array($lo->lo_status, ['Generated', 'Delivered', 'Closed'], true);
+        $delivery = $authorisedLo ? $lo->deliveryOrder : null;
+        $group = $this->ptjReportLifecycleGroup($record);
+        $isFinal = $this->ptjReportIsFinallyApproved($record);
+
+        $workflow = $statusLabels[$record->request_status] ?? $record->request_status;
+        if ($record->request_status === 'Approved_KJ' && $isFinal) {
+            $workflow = 'KJ Approved - LO Pending';
+        } elseif ($record->request_status === 'Approved_KJ'
+            && $record->estimated_amount !== null && $record->approved_amount !== null
+            && ProcurementValueClassifier::category($record->estimated_amount, $record->approved_amount) === 'higher') {
+            $workflow = 'KJ Approved - Committee Processing';
+        }
+
+        $orderStatus = match (true) {
+            !$lo => 'Not Yet Ordered',
+            $lo->lo_status === 'Draft' => 'Awaiting LO Authorisation',
+            !$authorisedLo => 'LO Status Not Confirmed',
+            !$delivery => 'Awaiting Delivery',
+            default => 'Delivery Recorded',
+        };
+
+        $invoiceStatus = $delivery ? match ($delivery->invoice_verification_status) {
+            'Pending' => 'Pending Verification',
+            'Verified' => 'Verified',
+            'Returned' => 'Returned',
+            default => 'Not Recorded',
+        } : null;
+
+        $paymentStatus = $delivery ? match ($delivery->payment_status) {
+            'Paid' => 'Paid',
+            'Pending' => 'Pending',
+            default => 'Not Recorded',
+        } : null;
+
+        $vendor = $authorisedLo
+            ? ($lo->selectedQuotation?->vendor?->company_name ?? $record->selectedQuotation?->vendor?->company_name)
+            : $record->selectedQuotation?->vendor?->company_name;
+
+        return [
+            'request' => 'REQ-' . str_pad($record->procurement_request_id, 4, '0', STR_PAD_LEFT),
+            'created' => $record->created_at?->format('d M Y'),
+            'title' => $record->request_title,
+            'estimated' => (float) $record->estimated_amount,
+            'approved' => $isFinal && $record->approved_amount !== null ? (float) $record->approved_amount : null,
+            'vendor' => $vendor ?? 'Not Selected',
+            'local_order' => $authorisedLo ? $lo->lo_number : null,
+            'order_status' => $orderStatus,
+            'delivery_date' => $delivery?->delivery_date?->format('d M Y'),
+            'ir_number' => $delivery?->ir_number,
+            'invoice_reference' => $delivery?->invoice_reference,
+            'invoice_status' => $invoiceStatus,
+            'payment_status' => $paymentStatus,
+            'paid_date' => $paymentStatus === 'Paid' ? $delivery?->paid_at?->format('d M Y') : null,
+            'status' => $workflow,
+            'status_class' => match ($group) {
+                'rejected' => 'badge-danger',
+                'amendment', 'deferred' => 'badge-warning',
+                'under_review' => 'badge-info',
+                'execution', 'completed' => 'badge-success',
+                default => 'badge-neutral',
+            },
+            'invoice_class' => match ($invoiceStatus) {
+                'Verified' => 'badge-success',
+                'Returned' => 'badge-warning',
+                'Pending Verification' => 'badge-info',
+                default => 'badge-neutral',
+            },
+            'payment_class' => match ($paymentStatus) {
+                'Paid' => 'badge-success',
+                'Pending' => 'badge-info',
+                default => 'badge-neutral',
+            },
+        ];
+    }
+
+    private function procurementReportSummary($query): array
+    {
+        $groups = array_fill_keys(['draft', 'under_review', 'amendment', 'rejected', 'execution', 'completed', 'deferred', 'other'], 0);
+        $approvedCents = 0;
+        $approvedCount = 0;
+        $departments = [];
+
+        foreach ((clone $query)->select(['procurement_request_id', 'ptj_id', 'request_status', 'estimated_amount', 'approved_amount'])
+            ->lazyById(500, 'procurement_request_id') as $record) {
+            $group = $this->ptjReportLifecycleGroup($record);
+            $groups[$group]++;
+            $department = (int) $record->ptj_id;
+            $departments[$department] ??= (object) ['request_count' => 0, 'final_approved_value' => 0, 'completed_count' => 0, 'approved_cents' => 0];
+            $departments[$department]->request_count++;
+            if ($group === 'completed') {
+                $departments[$department]->completed_count++;
+            }
+            if ($this->ptjReportIsFinallyApproved($record) && $record->approved_amount !== null) {
+                $cents = ProcurementValueClassifier::cents($record->approved_amount);
+                $approvedCents += $cents;
+                $approvedCount++;
+                $departments[$department]->approved_cents += $cents;
+            }
+        }
+        foreach ($departments as $department) {
+            $department->final_approved_value = $department->approved_cents / 100;
+        }
+        return [
+            'groups' => $groups,
+            'total' => array_sum($groups),
+            'approved_value' => $approvedCents / 100,
+            'approved_count' => $approvedCount,
+            'departments' => collect($departments),
+        ];
+    }
+
+    // Shared register row for KJ and Bendahari. Payment voucher details are
+    // deliberately kept out of department reporting.
+    private function oversightReportRow(ProcurementRequest $record, array $labels): array
+    {
+        return array_merge($this->ptjReportRow($record, $labels), [
+            'requester' => $record->user?->user_name ?? 'N/A',
+            'ptj' => $record->ptjDepartment?->department_name ?? 'N/A',
+        ]);
+    }
+
+    private function reportVoucherStatus($delivery): ?string
+    {
+        if (!$delivery) {
+            return null;
+        }
+        if ($delivery->hasApprovedVoucher()) {
+            return 'Approved';
+        }
+        if ($delivery->hasCurrentVoucher()) {
+            return 'Awaiting Approval';
+        }
+        return 'Not Recorded / Not Authorised';
+    }
+
+    private function financialOrderRow(LocalOrder $order): array
+    {
+        $request = $order->procurementRequest;
+        $delivery = $order->deliveryOrder;
+        $payment = $delivery ? match ($delivery->payment_status) {
+            'Paid' => 'Paid',
+            'Pending' => 'Pending',
+            default => 'Not Recorded',
+        } : null;
+
+        return [
+            'request' => $request ? 'REQ-' . str_pad($request->procurement_request_id, 4, '0', STR_PAD_LEFT) : '—',
+            'ptj' => $request?->ptjDepartment?->department_name ?? 'N/A',
+            'local_order' => $order->lo_number,
+            'order_date' => $order->lo_date?->format('d M Y'),
+            'vendor' => $order->selectedQuotation?->vendor?->company_name ?? $request?->selectedQuotation?->vendor?->company_name ?? 'Not Selected',
+            'amount' => (float) $order->total_amount,
+            'delivery_status' => $delivery ? 'Delivery Recorded' : 'Awaiting Delivery',
+            'delivery_date' => $delivery?->delivery_date?->format('d M Y'),
+            'ir_number' => $delivery?->ir_number,
+            'invoice_reference' => $delivery?->invoice_reference,
+            'invoice_status' => $delivery ? match ($delivery->invoice_verification_status) {
+                'Pending' => 'Pending Verification',
+                'Verified' => 'Verified',
+                'Returned' => 'Returned',
+                default => 'Not Recorded',
+            } : null,
+            'voucher_status' => $this->reportVoucherStatus($delivery),
+            'payment_status' => $payment,
+            'paid_date' => $payment === 'Paid' ? $delivery?->paid_at?->format('d M Y') : null,
         ];
     }
 
@@ -412,7 +568,7 @@ class ReportController extends Controller
      *
      * Combines the two important KJ responsibilities in one report:
      * department procurement/budget oversight and the logged-in KJ's approval
-     * decisions. The same date range is applied to request submission dates and
+     * decisions. The same date range is applied to request creation dates and
      * approval decision dates, while the budget snapshot is annual.
      */
     private function kjDepartmentProcurementBudgetApprovalReport(
@@ -441,7 +597,6 @@ class ReportController extends Controller
         );
 
         $statusLabels = $this->statusLabels();
-        $finalApprovedStatuses = $this->finalApprovedStatuses();
         $decisionLabels = [
             'Approved' => 'Approved',
             'Rejected' => 'Rejected',
@@ -517,28 +672,10 @@ class ReportController extends Controller
             $procurementBase->where('request_status', $status);
         }
 
-        $totalRequests = (clone $procurementBase)->count();
-        $finalApprovedValue = (float) (clone $procurementBase)
-            ->whereIn('request_status', $finalApprovedStatuses)
-            ->sum('approved_amount');
-        $completed = (clone $procurementBase)
-            ->where('request_status', 'Completed')
-            ->count();
-
-        $statusDistribution = (clone $procurementBase)
-            ->select('request_status', DB::raw('COUNT(*) as total'))
-            ->groupBy('request_status')
-            ->orderBy('request_status')
-            ->get();
-
-        $statusChartLabels = [];
-        $statusChartValues = [];
-
-        foreach ($statusDistribution as $record) {
-            $statusChartLabels[] = $statusLabels[$record->request_status]
-                ?? $record->request_status;
-            $statusChartValues[] = (int) $record->total;
-        }
+        $summary = $this->procurementReportSummary($procurementBase);
+        $totalRequests = $summary['total'];
+        $finalApprovedValue = $summary['approved_value'];
+        $completed = $summary['groups']['completed'];
 
         $approvalBase = Approval::query()
             ->where('user_id', $user->user_id)
@@ -565,38 +702,13 @@ class ReportController extends Controller
             ->where('decision', 'Returned')
             ->count();
 
-        $approvalRate = $totalDecisions > 0
-            ? round(($approvedDecisions / $totalDecisions) * 100, 2)
-            : 0;
-
-        $monthlyDecisionRecords = (clone $approvalBase)
-            ->selectRaw(
-                "DATE_FORMAT(created_at, '%Y-%m') as month_key,
-                 decision,
-                 COUNT(*) as total"
-            )
-            ->groupBy('month_key', 'decision')
-            ->orderBy('month_key')
-            ->get()
-            ->groupBy('month_key');
-
-        $monthlyLabels = [];
-        $monthlyApproved = [];
-        $monthlyRejected = [];
-        $monthlyReturned = [];
-
-        foreach ($monthlyDecisionRecords as $monthKey => $records) {
-            $monthlyLabels[] = Carbon::createFromFormat('Y-m', $monthKey)
-                ->format('M Y');
-            $monthlyApproved[] = (int) ($records->firstWhere('decision', 'Approved')?->total ?? 0);
-            $monthlyRejected[] = (int) ($records->firstWhere('decision', 'Rejected')?->total ?? 0);
-            $monthlyReturned[] = (int) ($records->firstWhere('decision', 'Returned')?->total ?? 0);
-        }
-
         $procurementRecordsQuery = (clone $procurementBase)
             ->with([
                 'user',
                 'selectedQuotation.vendor',
+                'ptjDepartment',
+                'localOrder.selectedQuotation.vendor',
+                'localOrder.deliveryOrder',
             ])
             ->latest('created_at');
 
@@ -619,6 +731,13 @@ class ReportController extends Controller
                 ->paginate(8, ['*'], 'kj_approval_page')
                 ->withQueryString();
 
+        if ($forExport) {
+            $procurementRecords = $procurementRecords->map(fn ($record) => $this->oversightReportRow($record, $statusLabels));
+        } else {
+            $procurementRecords->setCollection($procurementRecords->getCollection()
+                ->map(fn ($record) => $this->oversightReportRow($record, $statusLabels)));
+        }
+
         return [
             'kjDepartment' => $department,
             'kjBudgetYears' => $budgetYears,
@@ -629,7 +748,6 @@ class ReportController extends Controller
             'kjStatusLabels' => $statusLabels,
             'kjDecision' => $decision,
             'kjDecisionLabels' => $decisionLabels,
-            'kjFinalApprovedStatuses' => $finalApprovedStatuses,
             'kjBudgetRecord' => $budget,
             'kjAllocatedAmount' => $allocated,
             'kjUsedAmount' => $used,
@@ -640,17 +758,11 @@ class ReportController extends Controller
             'kjTotalRequests' => $totalRequests,
             'kjFinalApprovedValue' => $finalApprovedValue,
             'kjCompletedProcurements' => $completed,
-            'kjStatusChartLabels' => $statusChartLabels,
-            'kjStatusChartValues' => $statusChartValues,
+            'kjLifecycle' => $summary['groups'],
             'kjTotalDecisions' => $totalDecisions,
             'kjApprovedDecisions' => $approvedDecisions,
             'kjRejectedDecisions' => $rejectedDecisions,
             'kjReturnedDecisions' => $returnedDecisions,
-            'kjApprovalRate' => $approvalRate,
-            'kjApprovalMonthlyLabels' => $monthlyLabels,
-            'kjApprovalMonthlyApproved' => $monthlyApproved,
-            'kjApprovalMonthlyRejected' => $monthlyRejected,
-            'kjApprovalMonthlyReturned' => $monthlyReturned,
             'kjProcurementRecords' => $procurementRecords,
             'kjApprovalRecords' => $approvalRecords,
         ];
@@ -676,7 +788,6 @@ class ReportController extends Controller
 
         $departments = $this->departments();
         $statusLabels = $this->statusLabels();
-        $finalApprovedStatuses = $this->finalApprovedStatuses();
 
         $budgetYears = PtjBudget::query()
             ->orderByDesc('budget_year')
@@ -730,70 +841,13 @@ class ReportController extends Controller
             $procurementBase->where('procurement_requests.ptj_id', $ptjId);
         }
 
-        $totalRequests = (clone $procurementBase)->count();
-        $finalApprovedValue = (float) (clone $procurementBase)
-            ->whereIn('procurement_requests.request_status', $finalApprovedStatuses)
-            ->sum('procurement_requests.approved_amount');
-        $finalApprovedRequests = (clone $procurementBase)
-            ->whereIn('procurement_requests.request_status', $finalApprovedStatuses)
-            ->count();
-        $completedRequests = (clone $procurementBase)
-            ->where('procurement_requests.request_status', 'Completed')
-            ->count();
-        $activePtjs = (clone $procurementBase)
-            ->distinct()
-            ->count('procurement_requests.ptj_id');
-
-        $lifecycle = [
-            'under_review' => (clone $procurementBase)
-                ->whereIn(
-                    'procurement_requests.request_status',
-                    ['Pending_KJ', 'Approved_KJ']
-                )
-                ->count(),
-            'amendment' => (clone $procurementBase)
-                ->where('procurement_requests.request_status', 'Pending_Edit')
-                ->count(),
-            'rejected' => (clone $procurementBase)
-                ->whereIn(
-                    'procurement_requests.request_status',
-                    ['Rejected_KJ', 'Rejected_Bendahari']
-                )
-                ->count(),
-            'execution' => (clone $procurementBase)
-                ->whereIn(
-                    'procurement_requests.request_status',
-                    ['Approved_Bendahari', 'LO_Generated', 'Delivery_Received']
-                )
-                ->count(),
-            'completed' => $completedRequests,
-        ];
-
-        $monthlyRecords = (clone $procurementBase)
-            ->selectRaw(
-                "DATE_FORMAT(procurement_requests.created_at, '%Y-%m') as month_key,
-                 COUNT(*) as total_requests,
-                 SUM(CASE WHEN procurement_requests.request_status IN (
-                    'Approved_Bendahari',
-                    'LO_Generated',
-                    'Delivery_Received',
-                    'Completed'
-                 ) THEN 1 ELSE 0 END) as final_approved_requests"
-            )
-            ->groupBy('month_key')
-            ->orderBy('month_key')
-            ->get();
-
-        $monthlyLabels = [];
-        $monthlyRequestValues = [];
-        $monthlyFinalApprovedValues = [];
-
-        foreach ($monthlyRecords as $record) {
-            $monthlyLabels[] = Carbon::createFromFormat('Y-m', $record->month_key)
-                ->format('M Y');
-            $monthlyRequestValues[] = (int) $record->total_requests;
-            $monthlyFinalApprovedValues[] = (int) $record->final_approved_requests;
-        }
+        $summary = $this->procurementReportSummary($procurementBase);
+        $totalRequests = $summary['total'];
+        $finalApprovedValue = $summary['approved_value'];
+        $finalApprovedRequests = $summary['approved_count'];
+        $completedRequests = $summary['groups']['completed'];
+        $activePtjs = $summary['departments']->count();
+        $lifecycle = $summary['groups'];
 
         /* -------------------------------------------------------------
          | Annual PTJ budget position - date basis: selected budget year.
@@ -850,6 +904,7 @@ class ReportController extends Controller
          ------------------------------------------------------------- */
 
         $orderBase = LocalOrder::query()
+            ->whereIn('local_orders.lo_status', ['Generated', 'Delivered', 'Closed'])
             ->whereDate('local_orders.lo_date', '>=', $dateFrom)
             ->whereDate('local_orders.lo_date', '<=', $dateTo);
 
@@ -893,33 +948,7 @@ class ReportController extends Controller
          | PTJ executive portfolio - one focused comparison table.
          ------------------------------------------------------------- */
 
-        $procurementPortfolioQuery = ProcurementRequest::query()
-            ->whereDate('procurement_requests.created_at', '>=', $dateFrom)
-            ->whereDate('procurement_requests.created_at', '<=', $dateTo);
-
-        if ($ptjId) {
-            $procurementPortfolioQuery->where('procurement_requests.ptj_id', $ptjId);
-        }
-
-        $procurementPortfolio = $procurementPortfolioQuery
-            ->select('procurement_requests.ptj_id')
-            ->selectRaw('COUNT(*) as request_count')
-            ->selectRaw(
-                "SUM(CASE WHEN procurement_requests.request_status IN (
-                    'Approved_Bendahari',
-                    'LO_Generated',
-                    'Delivery_Received',
-                    'Completed'
-                ) THEN COALESCE(procurement_requests.approved_amount, 0)
-                ELSE 0 END) as final_approved_value"
-            )
-            ->selectRaw(
-                "SUM(CASE WHEN procurement_requests.request_status = 'Completed'
-                    THEN 1 ELSE 0 END) as completed_count"
-            )
-            ->groupBy('procurement_requests.ptj_id')
-            ->get()
-            ->keyBy('ptj_id');
+        $procurementPortfolio = $summary['departments'];
 
         $orderPortfolio = DB::table('local_orders')
             ->join(
@@ -934,6 +963,7 @@ class ReportController extends Controller
                 '=',
                 'delivery_orders.local_order_id'
             )
+            ->whereIn('local_orders.lo_status', ['Generated', 'Delivered', 'Closed'])
             ->whereDate('local_orders.lo_date', '>=', $dateFrom)
             ->whereDate('local_orders.lo_date', '<=', $dateTo);
 
@@ -1009,6 +1039,9 @@ class ReportController extends Controller
             ->with([
                 'user',
                 'ptjDepartment',
+                'selectedQuotation.vendor',
+                'localOrder.selectedQuotation.vendor',
+                'localOrder.deliveryOrder',
             ])
             ->latest('procurement_requests.created_at');
 
@@ -1018,7 +1051,31 @@ class ReportController extends Controller
                 ->paginate(10, ['procurement_requests.*'], 'bend_financial_page')
                 ->withQueryString();
 
+        if ($forExport) {
+            $procurementRecords = $procurementRecords->map(fn ($record) => $this->oversightReportRow($record, $statusLabels));
+        } else {
+            $procurementRecords->setCollection($procurementRecords->getCollection()
+                ->map(fn ($record) => $this->oversightReportRow($record, $statusLabels)));
+        }
+
+        // LO-date register supports financial totals even if the original request
+        // was created before the reporting period.
+        $orderRecordsQuery = (clone $orderBase)->with([
+            'procurementRequest.ptjDepartment',
+            'procurementRequest.selectedQuotation.vendor',
+            'selectedQuotation.vendor',
+            'deliveryOrder',
+        ])->latest('lo_date')->orderByDesc('local_order_id');
+        if ($forExport) {
+            $orderRecords = $orderRecordsQuery->get()->map(fn ($order) => $this->financialOrderRow($order));
+        } else {
+            $orderRecords = $orderRecordsQuery->paginate(10, ['*'], 'bend_orders_page')->withQueryString();
+            $orderRecords->setCollection($orderRecords->getCollection()->map(fn ($order) => $this->financialOrderRow($order)));
+        }
+
         return [
+            'bendOrderRecords' => $orderRecords,
+            'bendOtherOrderStatus' => max(0, $totalOrders - $awaitingDelivery - $paymentPending - $paidOrders),
             'bendDepartments' => $departments,
             'bendPtjId' => $ptjId,
             'bendBudgetYears' => $budgetYears,
@@ -1026,16 +1083,12 @@ class ReportController extends Controller
             'bendDateFrom' => $dateFrom,
             'bendDateTo' => $dateTo,
             'bendStatusLabels' => $statusLabels,
-            'bendFinalApprovedStatuses' => $finalApprovedStatuses,
             'bendTotalRequests' => $totalRequests,
             'bendFinalApprovedValue' => $finalApprovedValue,
             'bendFinalApprovedRequests' => $finalApprovedRequests,
             'bendCompletedRequests' => $completedRequests,
             'bendActivePtjs' => $activePtjs,
             'bendLifecycle' => $lifecycle,
-            'bendMonthlyLabels' => $monthlyLabels,
-            'bendMonthlyRequestValues' => $monthlyRequestValues,
-            'bendMonthlyFinalApprovedValues' => $monthlyFinalApprovedValues,
             'bendBudgetRecords' => $budgetRecords,
             'bendTotalAllocated' => $totalAllocated,
             'bendTotalUsed' => $totalUsed,
@@ -1057,7 +1110,7 @@ class ReportController extends Controller
      * Bendahari - Procurement & Approval Audit Report.
      *
      * This is deliberately formal and evidence-focused. It combines the
-     * Bendahari approval decision register with current-record compliance checks
+     * procurement decision register with current-record compliance checks
      * and timestamped procurement audit logs.
      */
     private function bendahariProcurementApprovalAuditReport(
@@ -1075,8 +1128,8 @@ class ReportController extends Controller
         $decisionLabels = [
             'Approved' => 'Approved',
             'Rejected' => 'Rejected',
+            'Returned' => 'Returned for Edit',
         ];
-        $finalApprovedStatuses = $this->finalApprovedStatuses();
 
         $validated = $request->validate(
             [
@@ -1114,10 +1167,9 @@ class ReportController extends Controller
         $decision = $validated['decision'] ?? 'all';
 
         $approvalBase = Approval::query()
-            ->where('user_id', $user->user_id)
-            ->where('approval_stage', 'Bendahari')
-            ->whereDate('created_at', '>=', $dateFrom)
-            ->whereDate('created_at', '<=', $dateTo);
+            ->whereHas('procurementRequest')
+            ->whereDate('approvals.created_at', '>=', $dateFrom)
+            ->whereDate('approvals.created_at', '<=', $dateTo);
 
         if ($ptjId) {
             $approvalBase->whereHas(
@@ -1126,101 +1178,66 @@ class ReportController extends Controller
             );
         }
 
-        if ($decision !== 'all') {
-            $approvalBase->where('decision', $decision);
+        // Event scope is independent of the decision filter. All request-linked
+        // events within the selected department and period are included.
+        $auditQuery = DB::table('audit_logs')
+            ->join('procurement_requests', 'audit_logs.procurement_request_id', '=', 'procurement_requests.procurement_request_id')
+            ->leftJoin('users', 'audit_logs.user_id', '=', 'users.user_id')
+            ->leftJoin('ptj_departments', 'procurement_requests.ptj_id', '=', 'ptj_departments.ptj_id')
+            ->whereDate('audit_logs.created_at', '>=', $dateFrom)
+            ->whereDate('audit_logs.created_at', '<=', $dateTo);
+
+        if ($ptjId) {
+            $auditQuery->where('procurement_requests.ptj_id', $ptjId);
         }
 
+        // Check current, finally-approved records represented by either a
+        // procurement event or an approval in the selected period; no false
+        // quotation exceptions for draft or returned requests.
+        $requestIds = (clone $auditQuery)->select('audit_logs.procurement_request_id');
+        $decisionRequestIds = (clone $approvalBase)->select('approvals.procurement_request_id');
+        $complianceRecords = ProcurementRequest::query()
+            ->where(function ($query) use ($requestIds, $decisionRequestIds) {
+                $query->whereIn('procurement_request_id', $requestIds)
+                    ->orWhereIn('procurement_request_id', $decisionRequestIds);
+            })
+            ->withCount('quotations')
+            ->with(['ptjDepartment', 'selectedQuotation'])
+            ->get()
+            ->filter(fn ($record) => $this->ptjReportIsFinallyApproved($record));
+
+        $directPurchaseExceptions = $complianceRecords->filter(fn ($record) =>
+            ProcurementValueClassifier::category($record->estimated_amount ?? 0, $record->approved_amount ?? 0) === 'outside_scope');
+        $quotationExceptions = $complianceRecords->filter(fn ($record) => (int) $record->quotations_count < 3);
+        $integrityExceptions = $complianceRecords->filter(fn ($record) =>
+            !$record->selectedQuotation
+            || (int) $record->selectedQuotation->procurement_request_id !== (int) $record->procurement_request_id
+            || $record->approved_amount === null
+            || ProcurementValueClassifier::cents($record->approved_amount) <= 0);
+        $exceptionIds = $directPurchaseExceptions->pluck('procurement_request_id')
+            ->merge($quotationExceptions->pluck('procurement_request_id'))
+            ->merge($integrityExceptions->pluck('procurement_request_id'))->unique();
+
+        if ($decision !== 'all') {
+            $approvalBase->where('approvals.decision', $decision);
+        }
         $totalDecisions = (clone $approvalBase)->count();
 
-        $requestIds = (clone $approvalBase)
-            ->pluck('procurement_request_id')
-            ->unique()
-            ->values();
-
-        $complianceRecords = $requestIds->isEmpty()
-            ? collect()
-            : ProcurementRequest::query()
-                ->whereIn('procurement_request_id', $requestIds)
-                ->withCount('quotations')
-                ->with('ptjDepartment')
-                ->get();
-
-        $directPurchaseExceptions = $complianceRecords->filter(
-            function ($record) {
-                return (float) $record->estimated_amount > 50000
-                    || (
-                        $record->approved_amount !== null
-                        && (float) $record->approved_amount > 50000
-                    );
-            }
-        );
-
-        $quotationExceptions = $complianceRecords->filter(
-            fn ($record) => (int) $record->quotations_count < 3
-        );
-
-        $integrityExceptions = $complianceRecords->filter(
-            function ($record) use ($finalApprovedStatuses) {
-                return in_array(
-                    $record->request_status,
-                    $finalApprovedStatuses,
-                    true
-                )
-                    && (
-                        !$record->selected_quotation_id
-                        || $record->approved_amount === null
-                    );
-            }
-        );
-
-        $exceptionIds = collect()
-            ->merge($directPurchaseExceptions->pluck('procurement_request_id'))
-            ->merge($quotationExceptions->pluck('procurement_request_id'))
-            ->merge($integrityExceptions->pluck('procurement_request_id'))
-            ->unique()
-            ->values();
-
         $decisionRecordsQuery = (clone $approvalBase)
+            ->leftJoin('users', 'approvals.user_id', '=', 'users.user_id')
+            ->select('approvals.*', 'users.user_name as approver_name', 'users.staff_id as approver_staff_id')
             ->with([
                 'procurementRequest.user',
                 'procurementRequest.ptjDepartment',
                 'procurementRequest.selectedQuotation.vendor',
             ])
-            ->latest('created_at');
+            ->latest('approvals.created_at');
 
         $decisionRecords = $forExport
             ? $decisionRecordsQuery->get()
             : $decisionRecordsQuery
                 ->paginate(8, ['*'], 'bend_audit_decision_page')
                 ->withQueryString();
-
-        $auditQuery = DB::table('audit_logs')
-            ->leftJoin('users', 'audit_logs.user_id', '=', 'users.user_id')
-            ->leftJoin(
-                'procurement_requests',
-                'audit_logs.procurement_request_id',
-                '=',
-                'procurement_requests.procurement_request_id'
-            )
-            ->leftJoin(
-                'ptj_departments',
-                'procurement_requests.ptj_id',
-                '=',
-                'ptj_departments.ptj_id'
-            )
-            ->whereNotNull('audit_logs.procurement_request_id')
-            ->whereDate('audit_logs.created_at', '>=', $dateFrom)
-            ->whereDate('audit_logs.created_at', '<=', $dateTo);
-
-        if ($requestIds->isNotEmpty()) {
-            $auditQuery->whereIn('audit_logs.procurement_request_id', $requestIds);
-        } else {
-            $auditQuery->whereRaw('1 = 0');
-        }
-
-        if ($ptjId) {
-            $auditQuery->where('procurement_requests.ptj_id', $ptjId);
-        }
 
         $auditRecordsQuery = $auditQuery
             ->select(
@@ -1235,7 +1252,7 @@ class ReportController extends Controller
                 'procurement_requests.request_title',
                 'ptj_departments.department_name'
             )
-            ->orderByDesc('audit_logs.created_at');
+            ->orderByDesc('audit_logs.created_at')->orderByDesc('audit_logs.audit_log_id');
 
         $auditRecords = $forExport
             ? $auditRecordsQuery->get()
@@ -1245,6 +1262,8 @@ class ReportController extends Controller
 
         return [
             'bendAuditDepartments' => $departments,
+            'bendAuditRoleLabels' => $this->roleLabels(),
+            'bendAuditTotalEvents' => $forExport ? $auditRecords->count() : $auditRecords->total(),
             'bendAuditPtjId' => $ptjId,
             'bendAuditDateFrom' => $dateFrom,
             'bendAuditDateTo' => $dateTo,
@@ -1330,9 +1349,6 @@ class ReportController extends Controller
         $activeUsers = (clone $baseQuery)->where('is_active', true)->count();
         $inactiveUsers = (clone $baseQuery)->where('is_active', false)->count();
         $protectedAdminUsers = (clone $baseQuery)->where('role', 'admin')->count();
-        $activeRate = $totalUsers > 0
-            ? round(($activeUsers / $totalUsers) * 100, 2)
-            : 0;
 
         $roleDistribution = (clone $baseQuery)
             ->select('role', DB::raw('COUNT(*) as total'))
@@ -1382,6 +1398,9 @@ class ReportController extends Controller
             ->selectRaw(
                 "SUM(CASE WHEN users.role = 'kj' THEN 1 ELSE 0 END) as kj_users"
             )
+            ->selectRaw("SUM(CASE WHEN users.role = 'verifier' THEN 1 ELSE 0 END) as verifier_users")
+            ->selectRaw("SUM(CASE WHEN users.role = 'finance_officer' THEN 1 ELSE 0 END) as finance_users")
+            ->selectRaw("SUM(CASE WHEN users.role NOT IN ('ptj', 'kj', 'verifier', 'finance_officer') THEN 1 ELSE 0 END) as other_users")
             ->groupBy(
                 'ptj_departments.ptj_id',
                 'ptj_departments.department_name',
@@ -1411,7 +1430,6 @@ class ReportController extends Controller
             'adminActiveUsers' => $activeUsers,
             'adminInactiveUsers' => $inactiveUsers,
             'adminProtectedAdminUsers' => $protectedAdminUsers,
-            'adminActiveRate' => $activeRate,
             'adminRoleDistribution' => $roleDistribution,
             'adminDepartmentDistribution' => $departmentDistribution,
             'adminUsers' => $users,
@@ -1424,6 +1442,25 @@ class ReportController extends Controller
      * Read-only evidence of significant system actions. The category filter is
      * based on the audit action strings currently written by UCPMS modules.
      */
+    private function auditActionCategory(string $action): string
+    {
+        $action = strtolower($action);
+
+        return match (true) {
+            str_contains($action, 'user account'), str_contains($action, 'user assignment') => 'user_management',
+            str_contains($action, 'payment'), str_contains($action, 'voucher') => 'payment',
+            str_contains($action, 'invoice'), str_contains($action, 'local order'),
+            str_contains($action, 'draft lo'), str_contains($action, 'delivery') => 'execution',
+            str_contains($action, 'jksh'), str_contains($action, 'committee'),
+            str_contains($action, 'approved procurement'), str_contains($action, 'rejected procurement'),
+            str_contains($action, 'returned procurement'), str_contains($action, 'verifier forwarded'),
+            str_contains($action, 'verifier returned') => 'approval',
+            str_contains($action, 'procurement'), str_contains($action, 'quotation'),
+            str_contains($action, 'request') => 'procurement',
+            default => 'other',
+        };
+    }
+
     private function adminSystemAuditReport(
         Request $request,
         User $user,
@@ -1441,36 +1478,10 @@ class ReportController extends Controller
             'all' => 'All Audit Events',
             'user_management' => 'User Management',
             'procurement' => 'Procurement Requests',
-            'approval' => 'Approvals',
-            'execution' => 'Order & Delivery',
-            'payment' => 'Payment',
-        ];
-
-        $categoryActions = [
-            'user_management' => [
-                'User Account Created',
-                'User Assignment Updated',
-                'User Account Reactivated',
-                'User Account Deactivated',
-            ],
-            'procurement' => [
-                'Procurement Request Submitted',
-                'Procurement Request Resubmitted',
-            ],
-            'approval' => [
-                'KJ Approved Procurement Request',
-                'KJ Rejected Procurement Request',
-                'KJ Returned Procurement Request for Edit',
-                'Bendahari Approved Procurement Request',
-                'Bendahari Rejected Procurement Request',
-            ],
-            'execution' => [
-                'PTJ Generated Local Order',
-                'PTJ Confirmed Delivery',
-            ],
-            'payment' => [
-                'Bendahari Marked Payment as Paid',
-            ],
+            'approval' => 'Procurement Approvals / Verification',
+            'execution' => 'Order, Delivery & Invoice',
+            'payment' => 'Voucher & Payment',
+            'other' => 'Other Recorded Events',
         ];
 
         $validated = $request->validate(
@@ -1513,39 +1524,17 @@ class ReportController extends Controller
             ->whereDate('audit_logs.created_at', '>=', $dateFrom)
             ->whereDate('audit_logs.created_at', '<=', $dateTo);
 
+        $categoryActions = (clone $baseQuery)->distinct()->pluck('audit_logs.action')
+            ->groupBy(fn ($action) => $this->auditActionCategory((string) $action));
+
         if ($category !== 'all') {
             $baseQuery->whereIn(
                 'audit_logs.action',
-                $categoryActions[$category] ?? []
+                $categoryActions->get($category, collect())->all()
             );
         }
 
         $totalEvents = (clone $baseQuery)->count();
-
-        $userManagementEvents = (clone $baseQuery)
-            ->whereIn('audit_logs.action', $categoryActions['user_management'])
-            ->count();
-
-        $approvalEvents = (clone $baseQuery)
-            ->whereIn('audit_logs.action', $categoryActions['approval'])
-            ->count();
-
-        $executionEvents = (clone $baseQuery)
-            ->whereIn('audit_logs.action', $categoryActions['execution'])
-            ->count();
-
-        $paymentEvents = (clone $baseQuery)
-            ->whereIn('audit_logs.action', $categoryActions['payment'])
-            ->count();
-
-        $actionDistribution = (clone $baseQuery)
-            ->select('audit_logs.action', DB::raw('COUNT(*) as total'))
-            ->groupBy('audit_logs.action')
-            ->orderByDesc('total')
-            ->limit(8)
-            ->get();
-
-        $maxActionCount = (int) ($actionDistribution->max('total') ?? 0);
 
         $recordsQuery = (clone $baseQuery)
             ->select(
@@ -1560,7 +1549,7 @@ class ReportController extends Controller
                 'procurement_requests.request_title',
                 'ptj_departments.department_name'
             )
-            ->orderByDesc('audit_logs.created_at');
+            ->orderByDesc('audit_logs.created_at')->orderByDesc('audit_logs.audit_log_id');
 
         $records = $forExport
             ? $recordsQuery->get()
@@ -1575,12 +1564,6 @@ class ReportController extends Controller
             'adminAuditDateFrom' => $dateFrom,
             'adminAuditDateTo' => $dateTo,
             'adminAuditTotalEvents' => $totalEvents,
-            'adminAuditUserManagementEvents' => $userManagementEvents,
-            'adminAuditApprovalEvents' => $approvalEvents,
-            'adminAuditExecutionEvents' => $executionEvents,
-            'adminAuditPaymentEvents' => $paymentEvents,
-            'adminAuditActionDistribution' => $actionDistribution,
-            'adminAuditMaxActionCount' => $maxActionCount,
             'adminAuditRecords' => $records,
         ];
     }
@@ -1605,12 +1588,113 @@ class ReportController extends Controller
             $user
         );
 
+        if ($reportType === 'department_procurement_order') {
+            // Group related details in the printable PDF; Excel keeps distinct columns.
+            $definition['tables'] = [$this->ptjCompactPdfRegister($data['ptjReportRecords'])];
+        }
+
+        foreach ($definition['tables'] as &$table) {
+            $groups = match ($table['title']) {
+                'Department Procurement Register' => [
+                    'Request' => ['request', 'created'], 'Title / Requester' => ['title', 'requester'],
+                    'Amounts' => ['estimated', 'approved'], 'Vendor' => ['vendor'],
+                    'LO' => ['local_order', 'order_status'], 'Invoice' => ['ir_number', 'invoice_status'],
+                    'Status' => ['status'],
+                ],
+                'PTJ Financial & Operations Portfolio' => [
+                    'Department' => ['ptj'], 'Budget' => ['allocated', 'used', 'reserved', 'available'],
+                    'Utilisation' => ['utilization'], 'Procurement' => ['requests', 'approved_value', 'completed'],
+                    'Orders' => ['orders'], 'Payment' => ['pending_payment', 'paid_value'],
+                ],
+                'Authorised LO & Payment Register' => [
+                    'Request / PTJ' => ['request', 'ptj'], 'Local Order' => ['local_order', 'order_date'],
+                    'Supplier' => ['vendor'], 'Amount' => ['amount'], 'Delivery' => ['delivery_status', 'delivery_date'],
+                    'Invoice' => ['ir_number', 'invoice_reference', 'invoice_status'],
+                    'Voucher / Payment' => ['voucher_status', 'payment_status', 'paid_date'],
+                ],
+                default => null,
+            };
+            if ($groups) {
+                $table = $this->compactPdfTable($table, $groups);
+            }
+        }
+        unset($table);
+
         $html = $this->buildReportPdfHtml($definition);
         $filename = $this->reportExportFilename($reportTitle, 'pdf');
 
         return Pdf::loadHTML($html)
             ->setPaper('a4', 'landscape')
             ->download($filename);
+    }
+
+    private function compactPdfTable(array $table, array $groups): array
+    {
+        $original = collect($table['columns'])->keyBy('key');
+        $columns = [];
+        $rows = [];
+        foreach ($groups as $label => $keys) {
+            $columns[] = ['key' => $label, 'label' => $label, 'type' => 'text', 'multiline' => true];
+        }
+        foreach ($table['rows'] as $row) {
+            $compact = [];
+            foreach ($groups as $label => $keys) {
+                $lines = [];
+                foreach ($keys as $key) {
+                    $column = $original->get($key);
+                    $value = $this->exportDisplayValue($row[$key] ?? null, $column['type']);
+                    $lines[] = count($keys) > 1 ? $column['label'] . ': ' . $value : $value;
+                }
+                $compact[$label] = implode("\n", $lines);
+            }
+            $rows[] = $compact;
+        }
+        return ['title' => $table['title'], 'columns' => $columns, 'rows' => $rows];
+    }
+
+    private function ptjCompactPdfRegister(Collection $records): array
+    {
+        $rows = $records->map(static function (array $row): array {
+            $amounts = 'Estimated: RM ' . number_format($row['estimated'], 2)
+                . "\nApproved: " . ($row['approved'] === null ? '—' : 'RM ' . number_format($row['approved'], 2));
+
+            return [
+                'request' => $row['request'] . "\n" . ($row['created'] ?? '—'),
+                'title' => $row['title'],
+                'amounts' => $amounts,
+                'vendor' => $row['vendor'],
+                'order' => implode("\n", array_filter([
+                    $row['local_order'],
+                    $row['order_status'],
+                    $row['delivery_date'] ? 'Delivered: ' . $row['delivery_date'] : null,
+                ], fn ($value) => $value !== null && $value !== '')),
+                'invoice' => implode("\n", array_filter([
+                    $row['invoice_reference'] ? 'Invoice: ' . $row['invoice_reference'] : null,
+                    $row['ir_number'] ? 'IR: ' . $row['ir_number'] : null,
+                    $row['invoice_status'],
+                ], fn ($value) => $value !== null && $value !== '')),
+                'payment' => implode("\n", array_filter([
+                    $row['payment_status'],
+                    $row['paid_date'],
+                ], fn ($value) => $value !== null && $value !== '')),
+                'status' => $row['status'],
+            ];
+        })->all();
+
+        return [
+            'title' => 'Procurement & Order Register',
+            'columns' => [
+                ['key' => 'request', 'label' => 'Request / Created', 'type' => 'text', 'multiline' => true],
+                ['key' => 'title', 'label' => 'Title', 'type' => 'text'],
+                ['key' => 'amounts', 'label' => 'Amounts', 'type' => 'text', 'multiline' => true],
+                ['key' => 'vendor', 'label' => 'Selected Vendor', 'type' => 'text'],
+                ['key' => 'order', 'label' => 'LO / Delivery', 'type' => 'text', 'multiline' => true],
+                ['key' => 'invoice', 'label' => 'Invoice / IR', 'type' => 'text', 'multiline' => true],
+                ['key' => 'payment', 'label' => 'Payment', 'type' => 'text', 'multiline' => true],
+                ['key' => 'status', 'label' => 'Workflow Status', 'type' => 'text'],
+            ],
+            'rows' => $rows,
+        ];
     }
 
     /**
@@ -1710,72 +1794,32 @@ class ReportController extends Controller
 
             $definition['filters'] = [
                 'PTJ Department' => $data['ptjDepartment']->department_name,
-                'Date Range' => $this->dateRangeLabel($data['ptjDateFrom'], $data['ptjDateTo']),
+                'Request Creation Date' => $this->dateRangeLabel($data['ptjDateFrom'], $data['ptjDateTo']),
                 'Procurement Status' => $statusLabel,
             ];
 
-            $definition['summary'] = [
-                ['label' => 'Procurement Requests', 'value' => $data['ptjTotalRequests'], 'type' => 'integer'],
-                ['label' => 'Final Approved Value', 'value' => $data['ptjFinalApprovedValue'], 'type' => 'currency'],
-                ['label' => 'Amendment Required', 'value' => $data['ptjRequestsRequiringAction'], 'type' => 'integer'],
-                ['label' => 'Completed', 'value' => $data['ptjCompletedRequests'], 'type' => 'integer'],
-                ['label' => 'Local Orders', 'value' => $data['ptjLocalOrders'], 'type' => 'integer'],
-                ['label' => 'Awaiting Delivery', 'value' => $data['ptjAwaitingDelivery'], 'type' => 'integer'],
-                ['label' => 'Payment Pending', 'value' => $data['ptjPaymentPending'], 'type' => 'integer'],
-                ['label' => 'Paid Orders', 'value' => $data['ptjPaidOrders'], 'type' => 'integer'],
-            ];
-
-            $rows = [];
-            foreach ($data['ptjReportRecords'] as $record) {
-                $isFinal = in_array(
-                    $record->request_status,
-                    $data['ptjFinalApprovedStatuses'],
-                    true
-                );
-
-                $localOrder = $record->localOrder;
-                $deliveryOrder = $localOrder?->deliveryOrder;
-
-                if (!$localOrder) {
-                    $execution = 'Not Yet Ordered';
-                } elseif (!$deliveryOrder) {
-                    $execution = 'Awaiting Delivery';
-                } elseif ($deliveryOrder->payment_status === 'Paid') {
-                    $execution = 'Paid';
-                } else {
-                    $execution = 'Payment Pending';
-                }
-
-                $rows[] = [
-                    'request' => 'REQ-' . str_pad($record->procurement_request_id, 4, '0', STR_PAD_LEFT),
-                    'submitted' => $record->created_at?->format('d M Y'),
-                    'title' => $record->request_title,
-                    'estimated' => (float) $record->estimated_amount,
-                    'approved' => $isFinal && $record->approved_amount !== null
-                        ? (float) $record->approved_amount
-                        : null,
-                    'vendor' => $record->selectedQuotation?->vendor?->company_name ?? 'Not Selected',
-                    'local_order' => $localOrder?->lo_number,
-                    'execution' => $execution,
-                    'status' => $data['ptjStatusLabels'][$record->request_status]
-                        ?? $record->request_status,
-                ];
-            }
-
+            // Keep the existing register-focused export. Every filtered record
+            // comes from the same row mapping used by the web report.
             $definition['tables'][] = [
                 'title' => 'Procurement & Order Register',
                 'columns' => [
                     ['key' => 'request', 'label' => 'Request', 'type' => 'text'],
-                    ['key' => 'submitted', 'label' => 'Submitted', 'type' => 'text'],
+                    ['key' => 'created', 'label' => 'Created', 'type' => 'text'],
                     ['key' => 'title', 'label' => 'Title', 'type' => 'text'],
                     ['key' => 'estimated', 'label' => 'Estimated Amount', 'type' => 'currency'],
                     ['key' => 'approved', 'label' => 'Final Approved', 'type' => 'currency'],
                     ['key' => 'vendor', 'label' => 'Selected Vendor', 'type' => 'text'],
-                    ['key' => 'local_order', 'label' => 'Local Order', 'type' => 'text'],
-                    ['key' => 'execution', 'label' => 'Execution / Payment', 'type' => 'text'],
+                    ['key' => 'local_order', 'label' => 'Authorised LO', 'type' => 'text'],
+                    ['key' => 'order_status', 'label' => 'Order / Delivery', 'type' => 'text'],
+                    ['key' => 'delivery_date', 'label' => 'Delivery Date', 'type' => 'text'],
+                    ['key' => 'invoice_reference', 'label' => 'Supplier Invoice', 'type' => 'text'],
+                    ['key' => 'ir_number', 'label' => 'IR Number', 'type' => 'text'],
+                    ['key' => 'invoice_status', 'label' => 'Invoice Status', 'type' => 'text'],
+                    ['key' => 'payment_status', 'label' => 'Payment Status', 'type' => 'text'],
+                    ['key' => 'paid_date', 'label' => 'Payment Date', 'type' => 'text'],
                     ['key' => 'status', 'label' => 'Workflow Status', 'type' => 'text'],
                 ],
-                'rows' => $rows,
+                'rows' => $data['ptjReportRecords']->all(),
             ];
         }
 
@@ -1792,7 +1836,8 @@ class ReportController extends Controller
                 'Budget Year' => (string) $data['kjBudgetYear'],
                 'Date Range' => $this->dateRangeLabel($data['kjDateFrom'], $data['kjDateTo']),
                 'Procurement Status' => $statusLabel,
-                'Approval Decision' => $decisionLabel,
+                'Approval Decision (KJ decisions only)' => $decisionLabel,
+                'Date Basis' => 'Request creation / approval decision date; budget year independent',
             ];
 
             $definition['summary'] = [
@@ -1804,31 +1849,10 @@ class ReportController extends Controller
                 ['label' => 'Procurement Requests', 'value' => $data['kjTotalRequests'], 'type' => 'integer'],
                 ['label' => 'Final Approved Value', 'value' => $data['kjFinalApprovedValue'], 'type' => 'currency'],
                 ['label' => 'KJ Decisions', 'value' => $data['kjTotalDecisions'], 'type' => 'integer'],
-                ['label' => 'Approval Rate', 'value' => $data['kjApprovalRate'], 'type' => 'percentage'],
+                ['label' => 'Approved Decisions', 'value' => $data['kjApprovedDecisions'], 'type' => 'integer'],
             ];
 
-            $procurementRows = [];
-            foreach ($data['kjProcurementRecords'] as $record) {
-                $isFinal = in_array(
-                    $record->request_status,
-                    $data['kjFinalApprovedStatuses'],
-                    true
-                );
-
-                $procurementRows[] = [
-                    'request' => 'REQ-' . str_pad($record->procurement_request_id, 4, '0', STR_PAD_LEFT),
-                    'submitted' => $record->created_at?->format('d M Y'),
-                    'title' => $record->request_title,
-                    'requester' => $record->user?->user_name ?? 'N/A',
-                    'estimated' => (float) $record->estimated_amount,
-                    'approved' => $isFinal && $record->approved_amount !== null
-                        ? (float) $record->approved_amount
-                        : null,
-                    'vendor' => $record->selectedQuotation?->vendor?->company_name ?? 'Not Selected',
-                    'status' => $data['kjStatusLabels'][$record->request_status]
-                        ?? $record->request_status,
-                ];
-            }
+            $procurementRows = $data['kjProcurementRecords']->all();
 
             $decisionRows = [];
             foreach ($data['kjApprovalRecords'] as $approval) {
@@ -1851,15 +1875,35 @@ class ReportController extends Controller
             }
 
             $definition['tables'][] = [
+                'title' => 'Annual Budget',
+                'columns' => [
+                    ['key' => 'year', 'label' => 'Budget Year', 'type' => 'integer'],
+                    ['key' => 'allocated', 'label' => 'Allocated', 'type' => 'currency'],
+                    ['key' => 'used', 'label' => 'Used', 'type' => 'currency'],
+                    ['key' => 'reserved', 'label' => 'Reserved', 'type' => 'currency'],
+                    ['key' => 'available', 'label' => 'Available', 'type' => 'currency'],
+                ],
+                'rows' => $data['kjBudgetRecord'] ? [[
+                    'year' => $data['kjBudgetYear'], 'allocated' => $data['kjAllocatedAmount'],
+                    'used' => $data['kjUsedAmount'], 'reserved' => $data['kjReservedAmount'],
+                    'available' => $data['kjAvailableBalance'],
+                ]] : [],
+            ];
+
+            $definition['tables'][] = [
                 'title' => 'Department Procurement Register',
                 'columns' => [
                     ['key' => 'request', 'label' => 'Request', 'type' => 'text'],
-                    ['key' => 'submitted', 'label' => 'Submitted', 'type' => 'text'],
+                    ['key' => 'created', 'label' => 'Created', 'type' => 'text'],
                     ['key' => 'title', 'label' => 'Title', 'type' => 'text'],
                     ['key' => 'requester', 'label' => 'Requester', 'type' => 'text'],
                     ['key' => 'estimated', 'label' => 'Estimated Amount', 'type' => 'currency'],
                     ['key' => 'approved', 'label' => 'Final Approved', 'type' => 'currency'],
                     ['key' => 'vendor', 'label' => 'Selected Vendor', 'type' => 'text'],
+                    ['key' => 'local_order', 'label' => 'Authorised LO', 'type' => 'text'],
+                    ['key' => 'order_status', 'label' => 'Order Status', 'type' => 'text'],
+                    ['key' => 'ir_number', 'label' => 'IR Number', 'type' => 'text'],
+                    ['key' => 'invoice_status', 'label' => 'Invoice Verification', 'type' => 'text'],
                     ['key' => 'status', 'label' => 'Status', 'type' => 'text'],
                 ],
                 'rows' => $procurementRows,
@@ -1889,6 +1933,8 @@ class ReportController extends Controller
                 'PTJ Department' => $selectedDepartment?->department_name ?? 'All PTJ Departments',
                 'Budget Year' => (string) $data['bendBudgetYear'],
                 'Activity Date Range' => $this->dateRangeLabel($data['bendDateFrom'], $data['bendDateTo']),
+                'Date Basis' => 'Request creation date / authorised LO date; budget year independent',
+                'Payment Scope' => 'Payments recorded in UCPMS (simulation; no funds transferred)',
             ];
 
             $definition['summary'] = [
@@ -1906,18 +1952,7 @@ class ReportController extends Controller
                 ['label' => 'Paid Value', 'value' => $data['bendPaidValue'], 'type' => 'currency'],
             ];
 
-            $visibleExportPortfolio = $data['bendPtjPortfolio']
-                ->filter(function ($row) {
-                    return (float) $row->used_amount > 0
-                        || (float) $row->reserved_amount > 0
-                        || (int) $row->request_count > 0
-                        || (float) $row->final_approved_value > 0
-                        || (int) $row->completed_count > 0
-                        || (int) $row->order_count > 0
-                        || (float) $row->pending_payment_value > 0
-                        || (float) $row->paid_value > 0;
-                })
-                ->values();
+            $visibleExportPortfolio = $data['bendPtjPortfolio'];
 
             $portfolioRows = [];
             foreach ($visibleExportPortfolio as $row) {
@@ -1937,28 +1972,7 @@ class ReportController extends Controller
                 ];
             }
 
-            $procurementRows = [];
-            foreach ($data['bendProcurementRecords'] as $record) {
-                $isFinal = in_array(
-                    $record->request_status,
-                    $data['bendFinalApprovedStatuses'],
-                    true
-                );
-
-                $procurementRows[] = [
-                    'request' => 'REQ-' . str_pad($record->procurement_request_id, 4, '0', STR_PAD_LEFT),
-                    'submitted' => $record->created_at?->format('d M Y'),
-                    'ptj' => $record->ptjDepartment?->department_name ?? 'N/A',
-                    'title' => $record->request_title,
-                    'requester' => $record->user?->user_name ?? 'N/A',
-                    'estimated' => (float) $record->estimated_amount,
-                    'approved' => $isFinal && $record->approved_amount !== null
-                        ? (float) $record->approved_amount
-                        : null,
-                    'status' => $data['bendStatusLabels'][$record->request_status]
-                        ?? $record->request_status,
-                ];
-            }
+            $procurementRows = $data['bendProcurementRecords']->all();
 
             $definition['tables'][] = [
                 'title' => 'PTJ Financial & Operations Portfolio',
@@ -1983,15 +1997,36 @@ class ReportController extends Controller
                 'title' => 'University Procurement Register',
                 'columns' => [
                     ['key' => 'request', 'label' => 'Request', 'type' => 'text'],
-                    ['key' => 'submitted', 'label' => 'Submitted', 'type' => 'text'],
+                    ['key' => 'created', 'label' => 'Created', 'type' => 'text'],
                     ['key' => 'ptj', 'label' => 'PTJ', 'type' => 'text'],
                     ['key' => 'title', 'label' => 'Request Title', 'type' => 'text'],
                     ['key' => 'requester', 'label' => 'Requester', 'type' => 'text'],
                     ['key' => 'estimated', 'label' => 'Estimated', 'type' => 'currency'],
                     ['key' => 'approved', 'label' => 'Final Approved', 'type' => 'currency'],
+                    ['key' => 'vendor', 'label' => 'Selected Vendor', 'type' => 'text'],
                     ['key' => 'status', 'label' => 'Status', 'type' => 'text'],
                 ],
                 'rows' => $procurementRows,
+            ];
+            $definition['tables'][] = [
+                'title' => 'Authorised LO & Payment Register',
+                'columns' => [
+                    ['key' => 'request', 'label' => 'Request', 'type' => 'text'],
+                    ['key' => 'ptj', 'label' => 'PTJ', 'type' => 'text'],
+                    ['key' => 'local_order', 'label' => 'Local Order', 'type' => 'text'],
+                    ['key' => 'order_date', 'label' => 'LO Date', 'type' => 'text'],
+                    ['key' => 'vendor', 'label' => 'Supplier', 'type' => 'text'],
+                    ['key' => 'amount', 'label' => 'LO Amount', 'type' => 'currency'],
+                    ['key' => 'delivery_status', 'label' => 'Delivery Status', 'type' => 'text'],
+                    ['key' => 'delivery_date', 'label' => 'Delivery Date', 'type' => 'text'],
+                    ['key' => 'ir_number', 'label' => 'IR Number', 'type' => 'text'],
+                    ['key' => 'invoice_reference', 'label' => 'Supplier Invoice', 'type' => 'text'],
+                    ['key' => 'invoice_status', 'label' => 'Invoice Verification', 'type' => 'text'],
+                    ['key' => 'voucher_status', 'label' => 'Voucher Status', 'type' => 'text'],
+                    ['key' => 'payment_status', 'label' => 'Recorded Payment', 'type' => 'text'],
+                    ['key' => 'paid_date', 'label' => 'Recorded Payment Date', 'type' => 'text'],
+                ],
+                'rows' => $data['bendOrderRecords']->all(),
             ];
         }
 
@@ -2007,11 +2042,14 @@ class ReportController extends Controller
             $definition['filters'] = [
                 'PTJ Department' => $selectedDepartment?->department_name ?? 'All PTJ Departments',
                 'Date Range' => $this->dateRangeLabel($data['bendAuditDateFrom'], $data['bendAuditDateTo']),
-                'Decision' => $decisionLabel,
+                'Decision (decision register only)' => $decisionLabel,
+                'Audit Scope' => 'Request-linked events in selected PTJ and event date range, independent of decision filter',
+                'Checks' => 'Current finally-approved requests represented by events or decisions in scope; not full regulatory compliance',
+                'Requests Checked' => (string) $data['bendAuditCheckedRequestCount'],
             ];
 
             $definition['summary'] = [
-                ['label' => 'Bendahari Decisions', 'value' => $data['bendAuditTotalDecisions'], 'type' => 'integer'],
+                ['label' => 'Recorded Approval Decisions', 'value' => $data['bendAuditTotalDecisions'], 'type' => 'integer'],
                 ['label' => 'Requests Checked', 'value' => $data['bendAuditCheckedRequestCount'], 'type' => 'integer'],
                 ['label' => 'Compliance Exceptions', 'value' => $data['bendAuditExceptionCount'], 'type' => 'integer'],
             ];
@@ -2026,21 +2064,49 @@ class ReportController extends Controller
                 'rows' => [
                     [
                         'control' => 'Direct Purchase Limit',
-                        'rule' => 'Estimated or approved value must not exceed RM50,000.',
-                        'result' => $data['bendAuditDirectPurchaseExceptions']->count() . ' exception(s)',
+                        'rule' => 'Positive estimated and approved values must be within the UCPMS direct purchase limit (RM50,000).',
+                        'result' => $data['bendAuditCheckedRequestCount'] === 0 ? 'Not checked' : $data['bendAuditDirectPurchaseExceptions']->count() . ' exception(s)',
                     ],
                     [
                         'control' => 'Minimum Quotations',
-                        'rule' => 'Procurement requests must retain at least three quotation records.',
-                        'result' => $data['bendAuditQuotationExceptions']->count() . ' exception(s)',
+                        'rule' => 'Finally-approved requests must retain at least three quotation records.',
+                        'result' => $data['bendAuditCheckedRequestCount'] === 0 ? 'Not checked' : $data['bendAuditQuotationExceptions']->count() . ' exception(s)',
                     ],
                     [
                         'control' => 'Final Approval Integrity',
-                        'rule' => 'Final-approved records must contain a selected quotation and approved amount.',
-                        'result' => $data['bendAuditIntegrityExceptions']->count() . ' exception(s)',
+                        'rule' => 'Finally-approved records must have a matching quotation and positive approved amount.',
+                        'result' => $data['bendAuditCheckedRequestCount'] === 0 ? 'Not checked' : $data['bendAuditIntegrityExceptions']->count() . ' exception(s)',
                     ],
                 ],
             ];
+
+            $exceptionRows = [];
+            foreach ([
+                'Direct purchase value' => $data['bendAuditDirectPurchaseExceptions'],
+                'Minimum quotations' => $data['bendAuditQuotationExceptions'],
+                'Final approval integrity' => $data['bendAuditIntegrityExceptions'],
+            ] as $check => $records) {
+                foreach ($records as $record) {
+                    $exceptionRows[] = [
+                        'request' => 'REQ-' . str_pad($record->procurement_request_id, 4, '0', STR_PAD_LEFT),
+                        'ptj' => $record->ptjDepartment?->department_name ?? 'N/A',
+                        'title' => $record->request_title,
+                        'check' => $check,
+                    ];
+                }
+            }
+            if ($exceptionRows) {
+                $definition['tables'][] = [
+                    'title' => 'Records Requiring Review',
+                    'columns' => [
+                        ['key' => 'request', 'label' => 'Request', 'type' => 'text'],
+                        ['key' => 'ptj', 'label' => 'PTJ', 'type' => 'text'],
+                        ['key' => 'title', 'label' => 'Title', 'type' => 'text'],
+                        ['key' => 'check', 'label' => 'Check', 'type' => 'text'],
+                    ],
+                    'rows' => $exceptionRows,
+                ];
+            }
 
             $decisionRows = [];
             foreach ($data['bendAuditDecisionRecords'] as $approval) {
@@ -2049,14 +2115,12 @@ class ReportController extends Controller
                     'request' => $requestRecord
                         ? 'REQ-' . str_pad($requestRecord->procurement_request_id, 4, '0', STR_PAD_LEFT)
                         : 'N/A',
-                    'date' => $approval->created_at?->format('d M Y'),
+                    'date' => $approval->created_at?->format('d M Y, h:i A'),
                     'ptj' => $requestRecord?->ptjDepartment?->department_name ?? 'N/A',
                     'title' => $requestRecord?->request_title ?? 'N/A',
-                    'requester' => $requestRecord?->user?->user_name ?? 'N/A',
-                    'decision' => $data['bendAuditDecisionLabels'][$approval->decision]
-                        ?? $approval->decision,
-                    'vendor' => $requestRecord?->selectedQuotation?->vendor?->company_name
-                        ?? 'Not Selected',
+                    'approver' => trim(($approval->approver_name ?? 'Unknown') . ' ' . ($approval->approver_staff_id ? '(' . $approval->approver_staff_id . ')' : '')),
+                    'stage' => $approval->approval_stage,
+                    'decision' => $data['bendAuditDecisionLabels'][$approval->decision] ?? $approval->decision,
                     'remarks' => $approval->remarks ?: 'No remarks recorded',
                 ];
             }
@@ -2070,22 +2134,22 @@ class ReportController extends Controller
                         : '—',
                     'ptj' => $log->department_name ?? 'N/A',
                     'actor' => trim(($log->actor_name ?? 'Unknown') . ' ' . ($log->actor_staff_id ? '(' . $log->actor_staff_id . ')' : '')),
-                    'role' => $log->actor_role ? ucfirst($log->actor_role) : 'N/A',
+                    'role' => $log->actor_role ? ($data['bendAuditRoleLabels'][$log->actor_role] ?? ucfirst($log->actor_role)) : 'N/A',
                     'action' => $log->action,
                     'description' => $log->description,
                 ];
             }
 
             $definition['tables'][] = [
-                'title' => 'Bendahari Decision Register',
+                'title' => 'Procurement Decision Register',
                 'columns' => [
                     ['key' => 'request', 'label' => 'Request', 'type' => 'text'],
                     ['key' => 'date', 'label' => 'Decision Date', 'type' => 'text'],
                     ['key' => 'ptj', 'label' => 'PTJ', 'type' => 'text'],
                     ['key' => 'title', 'label' => 'Request Title', 'type' => 'text'],
-                    ['key' => 'requester', 'label' => 'Requester', 'type' => 'text'],
+                    ['key' => 'approver', 'label' => 'Decision Officer', 'type' => 'text'],
+                    ['key' => 'stage', 'label' => 'Stage', 'type' => 'text'],
                     ['key' => 'decision', 'label' => 'Decision', 'type' => 'text'],
-                    ['key' => 'vendor', 'label' => 'Selected Vendor', 'type' => 'text'],
                     ['key' => 'remarks', 'label' => 'Remarks', 'type' => 'text'],
                 ],
                 'rows' => $decisionRows,
@@ -2130,7 +2194,6 @@ class ReportController extends Controller
                 ['label' => 'Active Users', 'value' => $data['adminActiveUsers'], 'type' => 'integer'],
                 ['label' => 'Inactive Users', 'value' => $data['adminInactiveUsers'], 'type' => 'integer'],
                 ['label' => 'Protected Admin Accounts', 'value' => $data['adminProtectedAdminUsers'], 'type' => 'integer'],
-                ['label' => 'Active Account Rate', 'value' => $data['adminActiveRate'], 'type' => 'percentage'],
             ];
 
             $roleRows = [];
@@ -2149,6 +2212,9 @@ class ReportController extends Controller
                     'code' => $row->department_code,
                     'ptj_staff' => $row->ptj_users,
                     'kj' => $row->kj_users,
+                    'verifier' => $row->verifier_users,
+                    'finance' => $row->finance_users,
+                    'other' => $row->other_users,
                     'total' => $row->total_users,
                 ];
             }
@@ -2183,6 +2249,9 @@ class ReportController extends Controller
                     ['key' => 'code', 'label' => 'Code', 'type' => 'text'],
                     ['key' => 'ptj_staff', 'label' => 'PTJ Staff', 'type' => 'integer'],
                     ['key' => 'kj', 'label' => 'KJ', 'type' => 'integer'],
+                    ['key' => 'verifier', 'label' => 'PTJ Verifier', 'type' => 'integer'],
+                    ['key' => 'finance', 'label' => 'Finance Officer', 'type' => 'integer'],
+                    ['key' => 'other', 'label' => 'Other', 'type' => 'integer'],
                     ['key' => 'total', 'label' => 'Total', 'type' => 'integer'],
                 ],
                 'rows' => $departmentRows,
@@ -2214,19 +2283,7 @@ class ReportController extends Controller
 
             $definition['summary'] = [
                 ['label' => 'Total Audit Events', 'value' => $data['adminAuditTotalEvents'], 'type' => 'integer'],
-                ['label' => 'User Management Actions', 'value' => $data['adminAuditUserManagementEvents'], 'type' => 'integer'],
-                ['label' => 'Approval Actions', 'value' => $data['adminAuditApprovalEvents'], 'type' => 'integer'],
-                ['label' => 'Execution Actions', 'value' => $data['adminAuditExecutionEvents'], 'type' => 'integer'],
-                ['label' => 'Payment Actions', 'value' => $data['adminAuditPaymentEvents'], 'type' => 'integer'],
             ];
-
-            $actionRows = [];
-            foreach ($data['adminAuditActionDistribution'] as $row) {
-                $actionRows[] = [
-                    'action' => $row->action,
-                    'events' => (int) $row->total,
-                ];
-            }
 
             $auditRows = [];
             foreach ($data['adminAuditRecords'] as $log) {
@@ -2244,15 +2301,6 @@ class ReportController extends Controller
                     'description' => $log->description,
                 ];
             }
-
-            $definition['tables'][] = [
-                'title' => 'Most Frequent Audit Actions',
-                'columns' => [
-                    ['key' => 'action', 'label' => 'Action', 'type' => 'text'],
-                    ['key' => 'events', 'label' => 'Events', 'type' => 'integer'],
-                ],
-                'rows' => $actionRows,
-            ];
 
             $definition['tables'][] = [
                 'title' => 'System Audit Trail',
@@ -2306,8 +2354,9 @@ class ReportController extends Controller
 
                 foreach ($table['columns'] as $column) {
                     $value = $row[$column['key']] ?? null;
+                    $displayValue = e($this->exportDisplayValue($value, $column['type'] ?? 'text'));
                     $tableHtml .= '<td>'
-                        . e($this->exportDisplayValue($value, $column['type'] ?? 'text'))
+                        . (!empty($column['multiline']) ? nl2br($displayValue, false) : $displayValue)
                         . '</td>';
                 }
 
@@ -2496,7 +2545,7 @@ class ReportController extends Controller
 
         foreach ($metadata as $label => $value) {
             $sheet->setCellValue("A{$row}", $label);
-            $sheet->setCellValue("B{$row}", $value);
+            $sheet->setCellValueExplicit("B{$row}", (string) $value, DataType::TYPE_STRING);
             $sheet->getStyle("A{$row}")->getFont()->setBold(true);
             $sheet->getStyle("A{$row}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFF3F6FA');
             $row++;
@@ -2530,7 +2579,11 @@ class ReportController extends Controller
                     if ($value === null || $value === '') {
                         $sheet->setCellValue($cell, '—');
                     } else {
-                        $sheet->setCellValue($cell, $value);
+                        if (in_array($column['type'] ?? 'text', ['currency', 'integer', 'percentage'], true)) {
+                            $sheet->setCellValue($cell, $value);
+                        } else {
+                            $sheet->setCellValueExplicit($cell, (string) $value, DataType::TYPE_STRING);
+                        }
                         $this->applyExcelValueFormat($sheet, $cell, $column['type'] ?? 'text');
                     }
                 }
@@ -2614,9 +2667,11 @@ class ReportController extends Controller
     {
         return [
             'Draft' => 'Draft',
+            'Pending_Verifier' => 'Pending PTJ Verification',
+            'Pending_Verifier_Edit' => 'Returned by PTJ Verifier',
             'Pending_KJ' => 'Pending KJ Approval',
-            'Pending_Edit' => 'Amendment Required',
-            'Approved_KJ' => 'Pending Bendahari Approval',
+            'Pending_Edit' => 'Returned by KJ',
+            'Approved_KJ' => 'KJ Approved',
             'Pending_JKSH_Verification' => 'JKSH B Pending Bendahari Verification',
             'Pending_JKSH_Correction' => 'JKSH B Returned for Correction',
             'Approved_JKSH' => 'JKSH B Verified — LO Pending',
@@ -2627,17 +2682,7 @@ class ReportController extends Controller
             'Rejected_Bendahari' => 'Rejected by Bendahari',
             'LO_Generated' => 'LO Generated',
             'Delivery_Received' => 'Delivery Received',
-            'Completed' => 'Completed',
-        ];
-    }
-
-    private function finalApprovedStatuses(): array
-    {
-        return [
-            'Approved_Bendahari',
-            'LO_Generated',
-            'Delivery_Received',
-            'Completed',
+            'Completed' => 'Procurement Completed',
         ];
     }
 
@@ -2646,6 +2691,8 @@ class ReportController extends Controller
         return [
             'ptj' => 'PTJ Administrative Staff',
             'kj' => 'Ketua Jabatan (KJ)',
+            'verifier' => 'PTJ Verifier',
+            'finance_officer' => 'Finance Officer',
             'bendahari' => 'Bendahari',
             'urus_setia' => 'Urus Setia Perolehan',
             'admin' => 'System Administrator',
