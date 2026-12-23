@@ -1917,12 +1917,7 @@
                 @if ($quotation->quotation_file_path)
 
                     <a
-                        href="{{
-                            asset(
-                                'storage/'
-                                . $quotation->quotation_file_path
-                            )
-                        }}"
+                        href="{{ route('procurement.quotation.show', $quotation) }}"
                         target="_blank"
                         class="quotation-button"
                     >

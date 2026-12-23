@@ -1642,6 +1642,7 @@
                                 type="date"
                                 name="quotations[{{ $index }}][quotation_date]"
                                 class="form-control"
+                                max="{{ now()->format('Y-m-d') }}"
                                 value="{{ $quotation['quotation_date'] ?? '' }}"
                                 required
                             >
@@ -1738,9 +1739,7 @@
                             @if ($existingQuotation)
 
                                 <a
-                                    href="{{ \Illuminate\Support\Facades\Storage::url(
-                                        $existingQuotation->quotation_file_path
-                                    ) }}"
+                                    href="{{ route('procurement.quotation.show', $existingQuotation) }}"
                                     target="_blank"
                                     rel="noopener"
                                     class="current-pdf-button"

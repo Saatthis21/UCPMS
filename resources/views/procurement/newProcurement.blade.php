@@ -901,6 +901,7 @@
                                 type="date"
                                 name="quotations[{{ $index }}][quotation_date]"
                                 class="form-control"
+                                max="{{ now()->format('Y-m-d') }}"
                                 value="{{ $quotation['quotation_date'] ?? '' }}"
                                 required
                             >

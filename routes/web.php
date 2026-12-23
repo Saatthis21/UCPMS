@@ -200,6 +200,14 @@ Route::middleware(['auth', 'role:ptj,verifier,kj,urus_setia,bendahari'])
     ->where('document', 'ssm_certificate|mof_certificate|bank_statement')
     ->name('procurement.supporting-document.show');
 
+    Route::middleware([
+        'auth',
+        'role:ptj,verifier,kj,finance_officer,bendahari'
+    ])->get(
+        '/procurement-quotations/{vendorQuotation}/pdf',
+        [ProcurementController::class, 'viewQuotation']
+    )->name('procurement.quotation.show');
+
 /*
 |--------------------------------------------------------------------------
 | Module 2: Manage Procurement Request

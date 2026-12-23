@@ -1357,9 +1357,7 @@
                             </div>
 
                             <a
-                                href="{{ asset(
-                                    'storage/' . $quotation->quotation_file_path
-                                ) }}"
+                                href="{{ route('procurement.quotation.show', $quotation) }}"
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 class="vr-quotation-pdf"
