@@ -12,7 +12,7 @@ use App\Services\AiEvaluationService;
 use App\Services\ProcurementValueClassifier;
 use App\Services\HigherValueSupportingDocuments;
 use App\Jobs\EvaluateQuotationJob;
-
+use App\Services\HigherValueLocalOrder;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 use Illuminate\Support\Facades\Auth;
@@ -620,7 +620,7 @@ public function store(Request $request)
                 'required', 'string', 'max:100',
             ],
             'quotations.*.quotation_date' => [
-                'required', 'date',
+                'required', 'date', 'before_or_equal:today',
             ],
             'quotations.*.total_amount' => [
                 'required', 'numeric', 'min:0.01',
@@ -869,7 +869,7 @@ public function store(Request $request)
                 $quotationFilePath = $quotationFile->store(
                     'procurement/quotations/'
                     . $procurementRequest->procurement_request_id,
-                    'public'
+                    'local'
                 );
 
                 $storedFiles[] = $quotationFilePath;
@@ -982,7 +982,7 @@ public function store(Request $request)
     } catch (ValidationException $exception) {
 
         if (!empty($storedFiles)) {
-            Storage::disk('public')->delete($storedFiles);
+            Storage::disk('local')->delete($storedFiles);
         }
         if ($storedPrivateFiles) {
             Storage::disk('local')->delete($storedPrivateFiles);
@@ -993,7 +993,7 @@ public function store(Request $request)
     } catch (\Throwable $exception) {
 
         if (!empty($storedFiles)) {
-            Storage::disk('public')->delete($storedFiles);
+            Storage::disk('local')->delete($storedFiles);
         }
         if ($storedPrivateFiles) {
             Storage::disk('local')->delete($storedPrivateFiles);
@@ -1425,9 +1425,10 @@ public function store(Request $request)
                 ],
 
                 'quotations.*.quotation_date' => [
-                    'required',
-                    'date',
-                ],
+                'required',
+                'date',
+                'before_or_equal:today',
+            ],
 
                 'quotations.*.total_amount' => [
                     'required',
@@ -1968,7 +1969,7 @@ public function store(Request $request)
                                 $newFile->store(
                                     'procurement/quotations/'
                                     . $lockedRequest->procurement_request_id,
-                                    'public'
+                                    'local'
                                 );
 
 
@@ -2050,7 +2051,7 @@ public function store(Request $request)
                             $newFile->store(
                                 'procurement/quotations/'
                                 . $lockedRequest->procurement_request_id,
-                                'public'
+                                'local'
                             );
 
 
@@ -2252,7 +2253,7 @@ public function store(Request $request)
 
             if (!empty($oldFilesToDelete)) {
 
-                Storage::disk('public')
+                Storage::disk('local')
                     ->delete(
                         array_unique(
                             $oldFilesToDelete
@@ -2337,7 +2338,7 @@ public function store(Request $request)
 
             if (!empty($newStoredFiles)) {
 
-                Storage::disk('public')
+                Storage::disk('local')
                     ->delete(
                         $newStoredFiles
                     );
@@ -2354,7 +2355,7 @@ public function store(Request $request)
 
             if (!empty($newStoredFiles)) {
 
-                Storage::disk('public')
+                Storage::disk('local')
                     ->delete(
                         $newStoredFiles
                     );
@@ -2963,6 +2964,90 @@ public function store(Request $request)
                 'Procurement request successfully submitted to the '
                 . 'PTJ Verifier. The routing amount has been reserved.'
             );
+    }
+
+    public function viewQuotation(VendorQuotation $vendorQuotation)
+    {
+        $user = Auth::user();
+        $request = $vendorQuotation->procurementRequest;
+
+        abort_unless($user && $user->is_active && $request, 403);
+
+        $samePtj = $user->ptj_id !== null
+            && (int) $user->ptj_id === (int) $request->ptj_id;
+
+        $isOwner = (int) $user->user_id === (int) $request->user_id;
+
+        $decision = $request->jkshBDecision;
+
+        $allowed = match ($user->role) {
+
+            'ptj' => $samePtj && $isOwner,
+
+            'verifier' => $samePtj
+                && !$isOwner
+                && $request->request_status === 'Pending_Verifier',
+
+            'kj' => $samePtj && (
+                $request->request_status === 'Pending_KJ'
+                || $request->approvals()
+                    ->where('approval_stage', 'KJ')
+                    ->where('user_id', $user->user_id)
+                    ->exists()
+            ),
+
+            'bendahari' => (
+                $request->request_status === 'Pending_JKSH_Verification'
+                && ProcurementValueClassifier::category(
+                    $request->estimated_amount,
+                    $request->approved_amount
+                ) === 'higher'
+                && $decision?->verification_status === 'Pending'
+            ) || (
+                $decision?->verification_status === 'Verified'
+                && (int) $decision->verified_by_user_id === (int) $user->user_id
+            ) || $request->approvals()
+                ->where('approval_stage', 'Bendahari')
+                ->where('user_id', $user->user_id)
+                ->exists(),
+
+            'finance_officer' => $samePtj
+                && $user->canPrepareLocalOrder()
+                && !$request->localOrder
+                && (int) $request->selected_quotation_id
+                    === (int) $vendorQuotation->quotation_id
+                && (
+                    HigherValueLocalOrder::eligible($request)
+                    || (
+                        $request->request_status === 'Approved_KJ'
+                        && ProcurementValueClassifier::isLowerValue(
+                            $request->estimated_amount,
+                            $request->approved_amount ?? 0
+                        )
+                    )
+                ),
+
+            default => false,
+        };
+
+        abort_unless($allowed, 403);
+
+        $path = $vendorQuotation->quotation_file_path;
+
+        abort_unless(
+            $path && Storage::disk('local')->exists($path),
+            404
+        );
+
+        return Storage::disk('local')->response(
+            $path,
+            'Quotation-' . $vendorQuotation->quotation_id . '.pdf',
+            [
+                'Content-Type' => 'application/pdf',
+                'X-Content-Type-Options' => 'nosniff',
+                'Cache-Control' => 'private, no-store',
+            ]
+        );
     }
 
 

@@ -493,7 +493,7 @@ class JkshBController extends Controller
         );
     }
 
-    /** Quotations were already stored on the public disk by the existing module. */
+    /** Quotations were already stored on the local disk by the existing module. */
     public function quotation(ProcurementRequest $procurementRequest, VendorQuotation $vendorQuotation)
     {
         abort_unless(
@@ -508,13 +508,13 @@ class JkshBController extends Controller
         );
         abort_unless(
             $vendorQuotation->quotation_file_path
-            && Storage::disk('public')->exists($vendorQuotation->quotation_file_path),
+            && Storage::disk('local')->exists($vendorQuotation->quotation_file_path),
             404
         );
-        return Storage::disk('public')->response(
+        return Storage::disk('local')->response(
             $vendorQuotation->quotation_file_path,
             'Quotation-' . $vendorQuotation->quotation_id . '.pdf',
-            ['Content-Type' => 'application/pdf', 'X-Content-Type-Options' => 'nosniff']
+            ['Content-Type' => 'application/pdf', 'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'private, no-store']
         );
     }
 }

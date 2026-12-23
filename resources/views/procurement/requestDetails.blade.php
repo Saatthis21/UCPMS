@@ -1861,9 +1861,7 @@
 
 
                         <a
-                            href="{{ Storage::url(
-                                $quotation->quotation_file_path
-                            ) }}"
+                            href="{{ route('procurement.quotation.show', $quotation) }}"
                             target="_blank"
                             rel="noopener"
                             class="pdf-button"

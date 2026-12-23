@@ -6,7 +6,6 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 
-
 return Application::configure(basePath: dirname(__DIR__))
 
     ->withRouting(
@@ -16,6 +15,19 @@ return Application::configure(basePath: dirname(__DIR__))
     )
 
     ->withMiddleware(function (Middleware $middleware): void {
+
+        /*
+        |--------------------------------------------------------------------------
+        | Trusted Proxies
+        |--------------------------------------------------------------------------
+        |
+        | Recognize forwarded HTTPS requests behind Railway's reverse proxy.
+        |
+        */
+
+        if (env('RAILWAY_ENVIRONMENT_ID')) {
+            $middleware->trustProxies(at: '*');
+        }
 
         /*
         |--------------------------------------------------------------------------
@@ -29,7 +41,6 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'role' => CheckRole::class,
         ]);
-
 
         /*
         |--------------------------------------------------------------------------
