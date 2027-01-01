@@ -4,39 +4,32 @@ namespace Database\Seeders;
 
 use App\Models\PtjDepartment;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
 
 class PtjDepartmentSeeder extends Seeder
 {
     public function run(): void
     {
-        PtjDepartment::create([
-            'department_name' => 'Faculty of Computing',
-            'department_code' => 'FKOM',
-            'is_active' => true,
-        ]);
+        $departments = [
+            'FKOM' => 'Faculty of Computing',
+            'FTKKP' => 'Faculty of Chemical and Process Engineering Technology',
+            'FTKA' => 'Faculty of Civil Engineering Technology',
+            'FTKEE' => 'Faculty of Electrical and Electronics Engineering Technology',
+            'FTKPM' => 'Faculty of Manufacturing and Mechatronic Engineering Technology',
+            'FTKMA' => 'Faculty of Mechanical and Automotive Engineering Technology',
+            'FIST' => 'Faculty of Industrial Sciences and Technology',
+            'FIM' => 'Faculty of Industrial Management',
+            'PSM' => 'Centre for Mathematical Sciences',
+            'PBM' => 'Centre for Modern Languages',
+        ];
 
-        PtjDepartment::create([
-            'department_name' => 'PTJ Demo 2',
-            'department_code' => 'PTJ002',
-            'is_active' => true,
-        ]);
-
-        PtjDepartment::create([
-            'department_name' => 'PTJ Demo 3',
-            'department_code' => 'PTJ003',
-            'is_active' => true,
-        ]);
-
-        PtjDepartment::create([
-            'department_name' => 'PTJ Demo 4',
-            'department_code' => 'PTJ004',
-            'is_active' => true,
-        ]);
-
-        PtjDepartment::create([
-            'department_name' => 'PTJ Demo 5',
-            'department_code' => 'PTJ005',
-            'is_active' => true,
-        ]);
+        DB::transaction(function () use ($departments) {
+            foreach ($departments as $code => $name) {
+                PtjDepartment::updateOrCreate(
+                    ['department_code' => $code],
+                    ['department_name' => $name, 'is_active' => true]
+                );
+            }
+        });
     }
 }
